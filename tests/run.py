@@ -495,8 +495,20 @@ def test_modes(w):
     hold.stop(signal.SIGKILL)
     until(lambda: w.curl(f"http://{WEB}/10", seconds=5).returncode == 7)
     # what the user may not do
-    for m in ("Admin.Ping uint32:1 uint32:1", "Admin.SetMode string:off"):
+    for m in ("Admin.Ping uint32:1 uint32:1", "Admin.SpeedTest string:down uint32:1 string:any"):
         r = ns("watch", env + dbus + "org.asteroidos.PhoneLink1." + m, 1000)
+        assert "AccessDenied" in r.stderr, r
+    r = ns("watch", env + dbus + "org.freedesktop.DBus.Properties.Set string:org.asteroidos.PhoneLink1 string:Mode variant:string:off", 1000)
+    assert "AccessDenied" in r.stderr and w.status("Mode") == "request", r
+    # what it may: the settings
+    for m, key, to in (("SetMode", "Mode", "auto"), ("SetFast", "FastMode", "off"), ("SetFast", "FastMode", "auto"),
+                       ("SetMode", "Mode", "request")):
+        r = ns("watch", env + dbus + f"org.asteroidos.PhoneLink1.Admin.{m} string:{to}", 1000)
+        assert r.returncode == 0 and w.status(key) == to, r
+        r = ns("watch", env + dbus + f"org.asteroidos.PhoneLink1.Admin.{m} string:wrong", 1000)
+        assert "InvalidArgs" in r.stderr and w.status(key) == to, r
+        # anybody else not
+        r = ns("watch", env + dbus + f"org.asteroidos.PhoneLink1.Admin.{m} string:{to}", 1001)
         assert "AccessDenied" in r.stderr, r
     r = ns("watch", env + dbus + "org.freedesktop.DBus.Properties.Get string:org.asteroidos.PhoneLink1 string:State", 1000)
     assert "idle" in r.stdout, r
