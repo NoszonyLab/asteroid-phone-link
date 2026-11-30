@@ -1,0 +1,35 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  daemon:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc make pkg-config libc6-dev libsystemd-dev clang libclang-rt-dev
+
+      - name: Build
+        run: make -C watch CFLAGS="-O2 -g -Werror" all phone-linkd-test
+
+      - name: Test
+        run: make -C watch check
+
+      - name: Fuzz
+        run: |
+          make -C watch fuzz
+          cd watch
+          for f in session mux packet sdp; do ./fuzz-$f -max_total_time=30 -print_final_stats=1; done
