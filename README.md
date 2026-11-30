@@ -81,6 +81,7 @@ The recipe builds the last commit on `main`. The internet service of `asteroid-b
 
 ```sh
 make -C watch check                # tests of the protocol, with sanitizers
+tests/kotlinc.sh DIR               # the Kotlin compiler for the next one, for the path
 tests/run.py DAEMON CTL SYNC       # in network namespaces, with AsteroidOSSync's proxy as the phone
 tests/settings/run.sh SETTINGS QML  # the page in the settings, on round and square screens
 tests/settings/daemon/run.sh DAEMON SETTINGS QML  # and with the daemon

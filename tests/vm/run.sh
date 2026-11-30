@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # run.sh ASTEROIDOSSYNC KERNEL.deb WORKDIR, in an image with the build tools, a
-# JDK, btvirt of BlueZ with btvirt.patch, dbus, kmod, cpio and busybox; leaves WORKDIR/{vmlinuz,initrd}
+# JDK, kotlinc, btvirt of BlueZ with btvirt.patch, dbus, kmod, cpio and busybox; leaves WORKDIR/{vmlinuz,initrd}
 # for qemu-system-x86_64 -enable-kvm -m 2G -nographic -append console=ttyS0
 set -e
 here=$(cd "$(dirname "$0")" && pwd); sync=$1; deb=$2; work=$3
@@ -17,7 +17,7 @@ for d in net/bluetooth net/6lowpan net/rfkill drivers/bluetooth drivers/net/tun.
 done
 cp -r "$here/../../watch" "$work/watch" && make -s -C "$work/watch" phone-linkd phone-linkctl
 gcc -O2 -Wall -o "$work/l2peer" "$here/l2peer.c"
-javac -d "$root/classes" -sourcepath "$sync/app/src/main/java" "$here/../FakePhone.java"
+"$here/../phone.sh" "$sync" "$root/classes"
 jlink --add-modules java.base --strip-debug --no-header-files --no-man-pages --output "$root/jre"
 cp "$work/watch/phone-linkd" "$work/watch/phone-linkctl" "$work/l2peer" "$root/usr/bin/"
 for b in btvirt dbus-daemon ip; do cp "$(command -v $b)" "$root/usr/bin/"; done

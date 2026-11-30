@@ -34,7 +34,7 @@ step "encrypted again after a reconnect" l2peer disconnect open3
 phone-linkctl status
 l2peer bridge /tmp/l2 & 
 sleep 1
-java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 > /tmp/phone.log 2>&1 &
+java -cp "/classes:/classes/*" FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 > /tmp/phone.log 2>&1 &
 sleep 4
 step "state" sh -c 'phone-linkctl status | grep -q "State: idle"'
 step "down" phone-linkctl speed down 4000
@@ -55,7 +55,7 @@ step "again" l2peer open3
 mount -t debugfs d /sys/kernel/debug && echo 32 > /sys/kernel/debug/bluetooth/l2cap_le_max_credits
 l2peer bridge /tmp/l2 &
 sleep 1
-java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 > /tmp/phone.log 2>&1 &
+java -cp "/classes:/classes/*" FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 > /tmp/phone.log 2>&1 &
 sleep 4
 D=$(pidof phone-linkd)
 phone-linkctl speed down 4000 > /tmp/stall.log 2>&1 & S=$!
@@ -78,7 +78,7 @@ start() {
     sleep 1
     l2peer bridge /tmp/l2 >/dev/null &
     sleep 1
-    java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast --channel ${CHANNEL:-0} > /tmp/phone.log 2>&1 &
+    java -cp "/classes:/classes/*" FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast --channel ${CHANNEL:-0} > /tmp/phone.log 2>&1 &
     sleep 4
 }
 finish() { kill $(pidof phone-linkd) $(pidof java) $(pidof l2peer) 2>/dev/null; sleep 2; }
@@ -93,7 +93,7 @@ step "and nobody pairs" sh -c "cat /tmp/heard.log; exit $R"
 kill $(pidof java) $(pidof l2peer); sleep 2
 l2peer bridge /tmp/l2 >/dev/null &
 sleep 1
-java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast > /tmp/phone.log 2>&1 &
+java -cp "/classes:/classes/*" FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast > /tmp/phone.log 2>&1 &
 sleep 4
 step "in the next session as well" sh -c 'phone-linkctl status | grep -x "Sessions: 2" && phone-linkctl status | grep -x "Fast: not possible"'
 cat /tmp/daemon2.log /tmp/rfcomm.log

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The daemon with its interface in a network namespace, AsteroidOSSync's proxy as
-the phone in a second one, servers in a third. Needs root, /dev/net/tun and a JDK
-in the path.
+the phone in a second one, servers in a third. Needs root, /dev/net/tun and what
+phone.sh needs.
 
 run.py DAEMON CTL ASTEROIDOSSYNC [--soak SECONDS] [test...]"""
 import os
@@ -90,8 +90,8 @@ class World:
 
     def __init__(self, daemon, ctl, sync):
         self.bin, self.ctlbin = daemon, ctl
-        sh(f"javac -d {TMP}/classes {HERE}/FakePhone.java -sourcepath {sync}/app/src/main/java")
-        self.fake = ["java", "-cp", TMP + "/classes", "FakePhone"]
+        sh(f"{HERE}/phone.sh {sync} {TMP}/classes")
+        self.fake = ["java", "-cp", f"{TMP}/classes:{TMP}/classes/*", "FakePhone"]
         self.sock, self.air_sock = TMP + "/watch", TMP + "/air"
         self.state, self.wake = TMP + "/state", TMP + "/wake"
         for n in ("watch", "phone", "net"):
