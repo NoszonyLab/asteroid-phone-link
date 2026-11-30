@@ -1,11 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jakub Mendyka <jkmendyka@gmail.com>
-Date: Mon, 30 Nov 2026 00:56:00 +0100
-Subject: [PATCH] Add an internet service: where the phone can open its channel
+Date: Mon, 30 Nov 2026 16:26:46 +0100
+Subject: [PATCH] internet: Add a service that tells the phone its L2CAP
+ channel
 
 phone-linkd (org.asteroidos.PhoneLink) routes the watch's connections through
 the phone over an L2CAP channel. The phone learns from this characteristic
-which one it is, and from a notification when it comes and goes.
+which one it is, and from a notification when it comes and goes. Without
+phone-linkd the value is 0.
 
 Upstream-Status: Pending
 ---
@@ -83,12 +85,12 @@ index 97475b9..02286e5 100644
  #endif // COMMON_H
 diff --git a/src/internetservice.cpp b/src/internetservice.cpp
 new file mode 100644
-index 0000000..9278865
+index 0000000..8edcbae
 --- /dev/null
 +++ b/src/internetservice.cpp
 @@ -0,0 +1,95 @@
 +/*
-+ * Copyright (C) 2017 - Florent Revest <revestflo@gmail.com>
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
 + * This program is free software: you can redistribute it and/or modify
 + * it under the terms of the GNU General Public License as published by
@@ -184,12 +186,12 @@ index 0000000..9278865
 +}
 diff --git a/src/internetservice.h b/src/internetservice.h
 new file mode 100644
-index 0000000..a741bcf
+index 0000000..38b7e15
 --- /dev/null
 +++ b/src/internetservice.h
 @@ -0,0 +1,71 @@
 +/*
-+ * Copyright (C) 2017 - Florent Revest <revestflo@gmail.com>
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
 + * This program is free software: you can redistribute it and/or modify
 + * it under the terms of the GNU General Public License as published by
