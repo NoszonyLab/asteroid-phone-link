@@ -10,7 +10,7 @@ Wi-Fi.
 - Bluetooth LE for small things, classic Bluetooth by itself for large ones
 
 The phone's side is the *Share the internet connection* setting of the
-[AsteroidOSSync fork](https://github.com/NoszonyLab/AsteroidOSSync/tree/feature/internet).
+[AsteroidOSSync fork](https://github.com/NoszonyLab/AsteroidOSSync/tree/watch-manager).
 
 ## Requirements
 
