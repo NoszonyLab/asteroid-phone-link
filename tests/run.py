@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The daemon with its interface in a network namespace, AsteroidOSSync's proxy as
+the phone in a second one, servers in a third. Needs root, /dev/net/tun and a JDK
+in the path.
+
+run.py DAEMON CTL ASTEROIDOSSYNC [--soak SECONDS] [test...]"""
+import os
+import random
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from servers_blob import BLOB
+from air import Air
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp(prefix="phone-link-")
+os.chmod(TMP, 0o755)
+WEB = "203.0.113.10"
+
+
+def sh(cmd, check=True):
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    if check and r.returncode:
+        raise AssertionError(f"{cmd}: {r.stdout}{r.stderr}")
+    return r.stdout + r.stderr
+
+
+def ns(name, cmd, uid=None, **kw):
+    su = ["setpriv", "--reuid", str(uid), "--regid", str(uid), "--clear-groups"] if uid else []
+    return subprocess.run(["nsenter", "--net=/run/netns/" + name, *su, "sh", "-c", cmd], capture_output=True, text=True, **kw)
+
+
+SERVFAIL = """
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",53)); print("ready",flush=True)
+while True:
+    q,a=s.recvfrom(2000); s.sendto(q[:2]+bytes([0x80|q[2]&1,2])+bytes(8),a)
+"""
+
+
+def until(what, seconds=10, why=""):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if v := what():
+            return v
+        time.sleep(0.05)
+    raise AssertionError("timeout: " + (why or str(what)))
+
+
+class Proc:
+    def __init__(self, netns, cmd, **env):
+        self.lines = []
+        self.p = subprocess.Popen(
+            ["nsenter", "--net=/run/netns/" + netns, *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, env={**os.environ, **env})
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for l in self.p.stdout:
+            self.lines.append(l.rstrip())
+
+    def has(self, text):
+        return any(text in l for l in self.lines)
+
+    def wait(self, text, seconds=15):
+        until(lambda: self.has(text), seconds, f"{text!r} in {self.lines[-8:]}")
+
+    def say(self, text):
+        self.p.stdin.write(text + "\n")
+        self.p.stdin.flush()
+
+    def stop(self, sig=signal.SIGTERM):
+        if self.p.poll() is None:
+            self.p.send_signal(sig)
+        return self.p.wait(15)
+
+
+class World:
+    daemon = phone = None
+    opts = []
+
+    def __init__(self, daemon, ctl, sync):
+        self.bin, self.ctlbin = daemon, ctl
+        sh(f"javac -d {TMP}/classes {HERE}/FakePhone.java -sourcepath {sync}/app/src/main/java")
+        self.fake = ["java", "-cp", TMP + "/classes", "FakePhone"]
+        self.sock, self.air_sock = TMP + "/watch", TMP + "/air"
+        self.state, self.wake = TMP + "/state", TMP + "/wake"
+        for n in ("watch", "phone", "net"):
+            sh(f"ip netns add {n}; nsenter --net=/run/netns/{n} ip link set lo up")
+        sh("nsenter --net=/run/netns/phone ip link add eth0 type veth peer name eth0 netns net")
+        sh("nsenter --net=/run/netns/phone ip addr add 192.0.2.1/24 dev eth0; nsenter --net=/run/netns/phone ip link set eth0 up; nsenter --net=/run/netns/phone ip route add default via 192.0.2.2")
+        sh("nsenter --net=/run/netns/net ip addr add 192.0.2.2/24 dev eth0; nsenter --net=/run/netns/net ip link set eth0 up")
+        sh(f"nsenter --net=/run/netns/net ip addr add {WEB}/32 dev lo; nsenter --net=/run/netns/net ip addr add 10.99.0.2/32 dev lo")
+        # the watch's Wi-Fi, down until a test needs it
+        sh("nsenter --net=/run/netns/watch ip link add wlan0 type veth peer name wlan0 netns net")
+        sh("nsenter --net=/run/netns/watch ip addr add 192.0.3.1/24 dev wlan0; nsenter --net=/run/netns/net ip addr add 192.0.3.2/24 dev wlan0; nsenter --net=/run/netns/net ip link set wlan0 up")
+        sh("nsenter --net=/run/netns/watch sysctl -q -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2", check=False)
+        shutil.copyfile(HERE + "/../watch/data/resolv.conf", "/etc/resolv.conf")
+        with open(TMP + "/bus.conf", "w") as f:
+            f.write(f"""<busconfig><type>system</type><listen>unix:path={TMP}/bus</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow user="*"/><deny own="*"/><deny send_type="method_call"/><allow send_type="signal"/>
+<allow send_requested_reply="true" send_type="method_return"/><allow send_requested_reply="true" send_type="error"/>
+<allow receive_type="method_call"/><allow receive_type="method_return"/><allow receive_type="error"/><allow receive_type="signal"/>
+<allow send_destination="org.freedesktop.DBus"/></policy>
+<include>{os.path.abspath(HERE)}/../watch/data/org.asteroidos.PhoneLink.conf</include></busconfig>""")
+        self.bus_env = {"DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={TMP}/bus"}
+        self.bus = Proc("watch", ["dbus-daemon", "--config-file", TMP + "/bus.conf", "--nofork", "--nopidfile"])
+        until(lambda: os.path.exists(TMP + "/bus"))
+        self.servers = Proc("net", ["python3", HERE + "/servers.py"])
+        self.servers.wait("ready")
+        # connman's proxy without a network
+        self.proxy = Proc("watch", ["python3", "-c", SERVFAIL])
+        self.proxy.wait("ready")
+        self.air = Air(self.air_sock, self.sock)
+
+    def start(self, wait=True):
+        self.daemon = Proc("watch", [self.bin, "-U", self.sock, "-s", self.state, "-w", self.wake, *self.opts], **self.bus_env)
+        if wait:
+            until(lambda: self.status("State"), 10, "daemon")
+
+    def fresh(self, connect=True):
+        self.stop()
+        shutil.rmtree(self.state, ignore_errors=True)
+        open(self.wake, "w").close()
+        self.air.rate, self.air.delay, self.air.lose, self.air.down = 0, 0, 0, False
+        self.start()
+        if connect:
+            self.connect()
+
+    def connect(self, *args):
+        self.phone = Proc("phone", [*self.fake, "--socket", self.air_sock, "--dns", WEB, *args])
+        self.phone.wait("online")
+        until(lambda: self.status("State") in ("idle", "active"))
+
+    def stop(self):
+        for p in (self.phone, self.daemon):
+            if p:
+                r = p.stop()
+                if p is self.daemon:
+                    assert r == 0, (r, p.lines[-40:])
+        self.phone = self.daemon = None
+        self.air.cut()
+
+    def ctl(self, args, ok=True, uid=None):
+        r = ns("watch", f"DBUS_SYSTEM_BUS_ADDRESS=unix:path={TMP}/bus {self.ctlbin} {args}", uid)
+        if ok is not None:
+            assert (r.returncode == 0) == ok, r
+        return r.stdout + r.stderr
+
+    def status(self, key=None):
+        s = dict(l.split(": ", 1) for l in self.ctl("status", ok=None).splitlines() if ": " in l)
+        return s.get(key) if key else s
+
+    def curl(self, url, *a, uid=1000, seconds=60):
+        return ns("watch", f"curl -sS -4 --noproxy '*' -m {seconds} {' '.join(a)} {url}", uid)
+
+    def get(self, n, host="www.test"):
+        r = subprocess.run(["nsenter", "--net=/run/netns/watch", "setpriv", "--reuid", "1000", "--regid", "1000",
+                            "--clear-groups", "curl", "-sS", "-4", "-m", "100", f"http://{host}/{n}"], capture_output=True)
+        assert r.stdout == BLOB[:n], (len(r.stdout), r.stderr)
+
+    def py(self, code, uid=1000, seconds=60):
+        r = ns("watch", f"python3 -c '{code}'", uid, timeout=seconds)
+        return r.stdout.strip() + r.stderr.strip()[-200:]
+
+
+def fails(w, what, name):
+    r = w.py(f"""
+import socket,time
+t=time.time()
+s=socket.socket(); s.settimeout(30)
+try:
+    s.connect({what}); print("connected")
+except OSError as e:
+    import errno; print(errno.errorcode.get(e.errno,e), round(time.time()-t))
+""".replace("'", '"'))
+    assert r.startswith(name), r
+    return int(r.split()[1])
+
+
+# Tests
+
+def test_no_phone(w):
+    w.fresh(connect=False)
+    assert w.status("State") == "disconnected" and w.status("Psm") == "0xd7"
+    # at once, without waiting for anybody
+    t0 = time.monotonic()
+    r = w.curl("http://1.1.1.1/", seconds=5)
+    assert r.returncode == 7 and time.monotonic() - t0 < 1, r
+    assert "gaierror" in w.py('import socket; socket.gethostbyname("www.test")')
+    assert time.monotonic() - t0 < 2
+    w.connect()
+    w.get(1000)
+    # the routes go some time after the phone has
+    w.phone.stop()
+    until(lambda: "32800:" not in sh("nsenter --net=/run/netns/watch ip rule"), 25)
+
+
+def test_http(w):
+    w.fresh()
+    for n in (0, 1, 1000, 100_000, 1_000_000):
+        w.get(n)
+    w.get(5000, WEB)
+    open(TMP + "/up", "wb").write(BLOB[:700_000])
+    r = w.curl("http://www.test/", "--data-binary", f"@{TMP}/up", "-H", "'Expect:'")
+    assert r.stdout == "700000 good", r
+    assert int(w.status("RxBytes")) > 1_100_000 and int(w.status("TxBytes")) > 700_000
+
+
+def test_dns(w):
+    w.fresh()
+    r = w.py('import socket; print(socket.gethostbyname("www.test"))')
+    assert r == WEB, r
+    r = w.py('import socket; socket.gethostbyname("nowhere.test")')
+    assert "gaierror" in r, r
+    n = len([l for l in w.servers.lines if l.startswith("dns") and l.endswith(" 28")])
+    r = w.py('import socket; print(socket.getaddrinfo("www.test",80,0,socket.SOCK_STREAM))')
+    assert WEB in r and "AF_INET6" not in r, r
+    assert n == len([l for l in w.servers.lines if l.startswith("dns") and l.endswith(" 28")]), "AAAA went out"
+
+
+def test_only_the_user(w):
+    w.fresh()
+    r = w.curl(f"http://{WEB}/10", uid=0, seconds=10)
+    assert r.returncode == 7, r
+    r = w.py('import socket; socket.gethostbyname("www.test")', uid=0)
+    assert "gaierror" in r, r
+    assert w.curl(f"http://{WEB}/10", uid=1001).returncode == 7
+
+
+def test_wifi_wins(w):
+    w.fresh()
+    assert w.curl(f"http://{WEB}/who").stdout == "192.0.2.1"
+    sh("nsenter --net=/run/netns/watch ip link set wlan0 up; nsenter --net=/run/netns/watch ip route add default via 192.0.3.2")
+    try:
+        before = w.status("TxBytes")
+        assert w.curl(f"http://{WEB}/who").stdout == "192.0.3.1"
+        assert w.status("TxBytes") == before
+    finally:
+        sh("nsenter --net=/run/netns/watch ip route del default; nsenter --net=/run/netns/watch ip link set wlan0 down")
+    assert w.curl(f"http://{WEB}/who").stdout == "192.0.2.1"
+
+
+def test_errors(w):
+    w.fresh()
+    fails(w, (WEB, 81), "ECONNREFUSED")
+    fails(w, ("10.99.0.2", 80), "EHOSTUNREACH")   # the phone's LAN
+    fails(w, ("192.0.2.1", 80), "EHOSTUNREACH")   # the phone itself
+    fails(w, ("127.0.0.1", 81), "ECONNREFUSED")   # not routed at all
+    fails(w, ("224.0.0.1", 80), "ENETUNREACH")
+    r = w.py(f'import socket; s=socket.create_connection(("{WEB}",14)); s.send(b"x"); print(s.recv(9))')
+    assert "ConnectionResetError" in r, r
+    w.phone.stop()
+    w.connect("--lan")
+    assert w.curl("http://10.99.0.2/who").stdout == "192.0.2.1"
+    w.phone.say("offline")
+    fails(w, (WEB, 80), "EHOSTUNREACH")
+    until(lambda: w.status("Online") == "no")
+    w.phone.say("online")
+    w.get(10)
+    until(lambda: w.status("Online") == "yes")
+
+
+def test_halves(w):
+    w.fresh()
+    r = w.py(f"""
+import socket
+s=socket.create_connection(("{WEB}",7))
+s.sendall(b"abc"*50000); s.shutdown(socket.SHUT_WR)
+d=b""
+while True:
+    b=s.recv(65536)
+    if not b: break
+    d+=b
+print(d==b"cba"*50000)
+s=socket.create_connection(("{WEB}",13))
+print(s.recv(100), s.recv(100))
+""")
+    assert r == "True\nb'hello first\\n' b''".replace("'", "'"), r
+
+
+def test_udp(w):
+    w.fresh()
+    r = w.py(f"""
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(5)
+for n in (1,100,1400,1472):
+    s.sendto(bytes(range(256))*6 if n==1536 else (b"xy"*800)[:n],("{WEB}",7))
+    d,a=s.recvfrom(4000); print(len(d),a[0],a[1])
+s.connect(("{WEB}",9)); s.send(b"x")
+try: s.recv(10)
+except OSError as e: print(type(e).__name__)
+""")
+    assert r == f"1 {WEB} 7\n100 {WEB} 7\n1400 {WEB} 7\n1472 {WEB} 7\nConnectionRefusedError", r
+
+
+def test_many(w):
+    w.fresh()
+    w.air.rate = 400_000
+    out = []
+    ts = [threading.Thread(target=lambda i=i: out.append((i, w.get(20_000 + i, WEB)))) for i in range(60)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(out) == 60, len(out)
+
+
+def test_slow_reader(w):
+    """One that does not read keeps nobody else waiting and no memory beyond its window."""
+    w.fresh()
+    p = subprocess.Popen(["nsenter", "--net=/run/netns/watch", "setpriv", "--reuid", "1000", "--clear-groups", "python3", "-c",
+                          f"import socket,time\ns=socket.create_connection(('{WEB}',80)); s.send(b'GET /1048576 HTTP/1.0\\r\\n\\r\\n'); time.sleep(8)\n"
+                          "n=0\nwhile True:\n b=s.recv(65536)\n if not b: break\n n+=len(b)\nprint(n>1048576)"],
+                         stdout=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    rx = int(w.status("RxBytes"))
+    assert rx < 200_000, rx
+    w.get(200_000, WEB)
+    assert p.communicate()[0].strip() == "True"
+
+
+def test_latency_under_load(w):
+    w.fresh()
+    w.air.rate, w.air.delay = 40_000, 0.03
+    t = threading.Thread(target=w.get, args=(400_000, WEB))
+    t.start()
+    time.sleep(2)
+    r = w.ctl("ping 5 100")
+    t.join()
+    worst = float(r.split("/")[-1].split()[0])
+    print(f"   ping while 40 kB/s are full: {r.strip()}")
+    assert worst < 1500, r
+
+
+def test_cut(w):
+    w.fresh()
+    w.phone.stop()
+    w.connect("--reconnect")
+    w.air.rate = 50_000
+    t0 = time.monotonic()
+    threading.Timer(2, w.air.cut).start()
+    r = w.curl(f"http://{WEB}/1000000", "-o /dev/null")
+    assert r.returncode in (18, 56) and time.monotonic() - t0 < 4, (r, time.monotonic() - t0)
+    w.air.rate = 0
+    until(lambda: w.status("State") == "idle")
+    w.get(100_000)
+    # a connection that begins while the link is gone waits for it
+    w.air.down = True
+    w.air.cut()
+    until(lambda: w.status("State") == "disconnected")
+    threading.Timer(1.5, lambda: setattr(w.air, "down", False)).start()
+    t0 = time.monotonic()
+    w.get(1000)
+    assert 1 < time.monotonic() - t0 < 5
+    # and fails soon if it does not come back
+    w.air.down = True
+    w.air.cut()
+    until(lambda: w.status("State") == "disconnected")
+    s = fails(w, (WEB, 80), "EHOSTUNREACH")
+    assert 2 <= s <= 6, s
+    r = w.py('import socket,time; t=time.time()\ntry: socket.gethostbyname("www.test")\nexcept OSError: print(round(time.time()-t))')
+    assert 2 <= int(r) <= 6, r
+
+
+def test_lost_record(w):
+    """The kernel of the watch drops what does not fit a socket: noticed, not delivered wrong."""
+    w.fresh()
+    w.phone.stop()
+    w.connect("--reconnect")
+    w.air.rate = 200_000
+    threading.Timer(1, lambda: setattr(w.air, "lose", 1)).start()
+    r = w.curl(f"http://{WEB}/1000000", "-o /dev/null")
+    assert r.returncode in (18, 56), r
+    assert w.daemon.has("record lost"), w.daemon.lines
+    w.air.rate = 0
+    until(lambda: w.status("State") == "idle")
+    w.get(50_000)
+
+
+def test_strangers(w):
+    """Connections that are not the phone's protocol. Who may connect at all is the kernel's business."""
+    w.fresh()
+    sessions = w.status("Sessions")
+    w.air.rate = 100_000
+    t = threading.Thread(target=w.get, args=(400_000, WEB))
+    t.start()
+
+    def stranger(data):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(15)
+        s.connect(w.sock)
+        s.sendall(data)
+        got = b""
+        try:
+            while b := s.recv(1000):
+                got += b
+        except (ConnectionResetError, TimeoutError):
+            pass
+        s.close()
+        return got
+
+    hello = 4 + 5 + 7
+    assert len(stranger(b"GET / HTTP/1.0\r\n\r\n")) <= hello
+    assert len(stranger(b"\0\x05\0\0\x0d\0\0\0\0")) <= hello
+    # one that says nothing is dropped after a while
+    t0 = time.monotonic()
+    assert len(stranger(b"")) == hello and 8 < time.monotonic() - t0 < 13
+    t.join()
+    assert w.status("Sessions") == sessions and w.status("State") in ("idle", "active")
+    assert int(w.status("Refused")) >= 3
+    # after a series of them nobody is listened to for a while, the phone stays
+    for i in range(6):
+        try:
+            stranger(b"\xff" * 50)
+        except OSError:
+            pass
+    try:
+        socket.socket(socket.AF_UNIX).connect(w.sock)
+        raise AssertionError("still listening")
+    except OSError:
+        pass
+    assert w.status("Psm") == "0x00"
+    w.get(1000)
+
+
+def test_replace(w):
+    """The phone comes back before its old connection has timed out."""
+    w.fresh()
+    first = w.phone
+    w.connect()
+    first.wait("ended")
+    w.get(1000)
+    first.stop()
+
+
+def test_speed(w):
+    w.fresh()
+    w.air.rate, w.air.delay = 60_000, 0.02
+    for d in ("down", "up"):
+        r = w.ctl(f"speed {d} 200")
+        print("   " + r.strip())
+        assert 25 < float(re.search(r"([\d.]+) kB/s", r).group(1)) < 80, r
+    r = w.ctl("ping 5 50")
+    print("   " + r.strip())
+    assert 40 < float(r.split("/")[1]) < 150, r
+    w.phone.say("speed to 100000")
+    w.phone.wait("speed to 100000")
+    w.phone.say("speed from 100000")
+    w.phone.wait("speed from 100000")
+    w.phone.say("ping")
+    w.phone.wait("ping ")
+    # cut in the middle
+    threading.Timer(0.5, w.air.cut).start()
+    w.ctl("speed down 2000", ok=False)
+
+
+def test_quota(w):
+    w.fresh()
+    w.phone.stop()
+    w.connect("--limit", "50000")
+    assert w.status("Metered") == "yes"
+    r = w.curl(f"http://{WEB}/200000", "-o /dev/null")
+    assert r.returncode in (18, 56), r
+    fails(w, (WEB, 80), "EHOSTUNREACH")
+    assert "gaierror" in w.py('import socket; socket.gethostbyname("www.test")')
+
+
+def test_modes(w):
+    w.fresh()
+    w.ctl("mode request")
+    assert w.curl(f"http://{WEB}/10", seconds=5).returncode == 7
+    dbus = f"dbus-send --system --print-reply --dest=org.asteroidos.PhoneLink /org/asteroidos/PhoneLink "
+    env = f"DBUS_SYSTEM_BUS_ADDRESS=unix:path={TMP}/bus "
+    # the holder is gone with its connection
+    ns("watch", env + dbus + "org.asteroidos.PhoneLink1.Acquire", 1000)
+    assert w.curl(f"http://{WEB}/10", seconds=5).returncode == 7
+    hold = Proc("watch", ["setpriv", "--reuid", "1000", "--clear-groups", "python3", "-c", HOLD], **w.bus_env)
+    hold.wait("held")
+    w.get(1000)
+    hold.stop(signal.SIGKILL)
+    until(lambda: w.curl(f"http://{WEB}/10", seconds=5).returncode == 7)
+    # what the user may not do
+    for m in ("Admin.Ping uint32:1 uint32:1", "Admin.SetMode string:off"):
+        r = ns("watch", env + dbus + "org.asteroidos.PhoneLink1." + m, 1000)
+        assert "AccessDenied" in r.stderr, r
+    r = ns("watch", env + dbus + "org.freedesktop.DBus.Properties.Get string:org.asteroidos.PhoneLink1 string:State", 1000)
+    assert "idle" in r.stdout, r
+    r = ns("watch", env + dbus + "org.asteroidos.PhoneLink1.Acquire", 1001)
+    assert "AccessDenied" in r.stderr, r
+    w.ctl("mode off")
+    w.phone.wait("ended")
+    assert w.status("State") == "off"
+    w.daemon.stop()
+    w.start()
+    assert w.status("Mode") == "off"
+    w.ctl("mode auto")
+    w.connect()
+    w.get(1000)
+
+
+# a D-Bus client without libraries: says hello, calls Acquire, stays
+HOLD = r'''
+import os,socket,struct,time
+s=socket.socket(socket.AF_UNIX); s.connect(os.environ["DBUS_SYSTEM_BUS_ADDRESS"].split("path=")[1])
+s.sendall(b"\0AUTH EXTERNAL "+str(os.getuid()).encode().hex().encode()+b"\r\n"); s.recv(100); s.sendall(b"BEGIN\r\n")
+def call(n,dest,path,iface,member):
+    f=b""
+    for code,sig,v in ((1,b"o",path),(2,b"s",iface),(3,b"s",member),(6,b"s",dest)):
+        f+=b"\0"*(-len(f)%8)+bytes([code,1])+sig+b"\0"+struct.pack("<I",len(v))+v+b"\0"
+    m=b"l\1\0\1"+struct.pack("<III",0,n,len(f))+f
+    s.sendall(m+b"\0"*(-len(m)%8))
+call(1,b"org.freedesktop.DBus",b"/org/freedesktop/DBus",b"org.freedesktop.DBus",b"Hello"); time.sleep(.3)
+call(2,b"org.asteroidos.PhoneLink",b"/org/asteroidos/PhoneLink",b"org.asteroidos.PhoneLink1",b"Acquire"); time.sleep(.5)
+print("held",flush=True); time.sleep(100)
+'''
+
+
+def test_idle(w):
+    """Nothing runs and no wake lock is taken while nobody uses the link."""
+    w.fresh()
+    w.get(1000)
+    time.sleep(9)
+    size = os.path.getsize(w.wake)
+    assert size > 0
+    pid = sh("pgrep -f 'phone-linkd.* -U'").split()[0]
+    # attaching interrupts the wait once
+    r = ns("watch", f"timeout -s INT 12 strace -f -p {pid} 2>&1 | grep -v -E 'attached|detached|^$'", 0)
+    calls = r.stdout.strip().splitlines()
+    print(f"   system calls in 12 s: {[c.split('(')[0] for c in calls]}")
+    assert len(calls) <= 3 and all("epoll_wait" in c or "EAGAIN" in c for c in calls), r.stdout
+    assert os.path.getsize(w.wake) == size
+    # a held connection that says nothing is idle as well
+    p = subprocess.Popen(["nsenter", "--net=/run/netns/watch", "setpriv", "--reuid", "1000", "--clear-groups", "python3", "-c",
+                          f"import socket,time; s=socket.create_connection(('{WEB}',15)); s.send(b'x'); time.sleep(30)"])
+    time.sleep(10)
+    size = os.path.getsize(w.wake)
+    time.sleep(6)
+    assert os.path.getsize(w.wake) == size
+    p.kill()
+
+
+def test_restart(w):
+    w.fresh()
+    rules = lambda: sh("nsenter --net=/run/netns/watch ip rule; nsenter --net=/run/netns/watch ip route show table 7410")
+    assert rules().count("7410") >= 3
+    w.daemon.stop(signal.SIGKILL)
+    w.phone.stop()
+    w.start()
+    w.connect()
+    w.get(1000)
+    assert sh("nsenter --net=/run/netns/watch ip rule").count("9000:") == 1
+    w.phone.stop()
+    assert w.daemon.stop() == 0
+    w.daemon = w.phone = None
+    assert "7410" not in rules() and "phone0" not in sh("nsenter --net=/run/netns/watch ip link"), rules()
+
+
+def test_injected(w):
+    """Other programs on the watch cannot use the listener behind the interface."""
+    w.fresh()
+    port = re.search(r"198\.18\.55\.1:(\d+)", sh("nsenter --net=/run/netns/watch ss -ltn")).group(1)
+    r = w.py(f"""
+import socket
+for b in ("198.18.55.1","127.0.0.1"):
+    s=socket.socket(); s.settimeout(3)
+    try:
+        s.bind((b,0)); s.connect(("198.18.55.1",{port})); s.send(b"x"); print(s.recv(10))
+    except OSError as e: print(type(e).__name__)
+""")
+    assert "b'" not in r or "b''" in r, r
+    assert "Reset" in r or "Refused" in r, r
+    w.get(1000)
+
+
+def soak(w, seconds):
+    w.fresh()
+    w.phone.stop()
+    w.connect("--reconnect")
+    w.air.rate, w.air.delay = 300_000, 0.01
+    rnd, end, stats = random.Random(1), time.monotonic() + seconds, {"ok": 0, "cut": 0, "failed": 0}
+    pid = sh("pgrep -f 'phone-linkd.* -U'").split()[0]
+    fds = len(os.listdir(f"/proc/{pid}/fd"))
+    lock = threading.Lock()
+
+    def user(k):
+        r = random.Random(k)
+        while time.monotonic() < end:
+            n = r.choice([10, 1000, 30_000, 300_000])
+            x = subprocess.run(["nsenter", "--net=/run/netns/watch", "setpriv", "--reuid", "1000", "--clear-groups", "curl",
+                                "-sS", "-4", "-m", "40", f"http://{'www.test' if r.random() < .5 else WEB}/{n}"], capture_output=True)
+            # whole or an error, never wrong
+            assert x.returncode or x.stdout == BLOB[:n]
+            assert BLOB.startswith(x.stdout)
+            with lock:
+                stats["failed" if x.returncode else "ok"] += 1
+            time.sleep(r.random() / 3)
+
+    bad = []
+
+    def guarded(k):
+        try:
+            user(k)
+        except AssertionError:
+            bad.append(k)
+
+    ts = [threading.Thread(target=guarded, args=(k,)) for k in range(12)]
+    [t.start() for t in ts]
+    while time.monotonic() < end:
+        time.sleep(rnd.uniform(1, 8))
+        x = rnd.random()
+        if x < .5:
+            w.air.cut()
+        elif x < .7:
+            w.air.lose = rnd.randint(1, 3)
+        elif x < .85:
+            w.air.down = True
+            w.air.cut()
+            time.sleep(rnd.uniform(0, 6))
+            w.air.down = False
+        else:
+            w.phone.say("drop")
+        stats["cut"] += 1
+    [t.join() for t in ts]
+    w.air.lose = 0
+    assert not bad, bad
+    until(lambda: w.status("State") in ("idle", "active"), 40)
+    w.get(100_000)
+    time.sleep(8)
+    rss = re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{pid}/status").read()).group(1)
+    now = len(os.listdir(f"/proc/{pid}/fd"))
+    print(f"   {stats}, sessions {w.status('Sessions')}, fds {fds} -> {now}, RSS {rss} kB")
+    assert now <= fds and stats["ok"] > stats["cut"]
+
+
+def main():
+    args = sys.argv[1:]
+    seconds = 0
+    if "--soak" in args:
+        i = args.index("--soak")
+        seconds = int(args[i + 1])
+        del args[i : i + 2]
+    w = World(*map(os.path.abspath, args[:3]))
+    tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and (not args[3:] or n[5:] in args[3:])]
+    failed = 0
+    if seconds:
+        tests.append(("soak", lambda w: soak(w, seconds)))
+    for name, f in tests:
+        t = time.monotonic()
+        try:
+            f(w)
+            print(f"ok   {name} ({time.monotonic() - t:.1f} s)", flush=True)
+        except Exception as e:
+            failed += 1
+            print(f"FAIL {name}: {type(e).__name__}: {e}", flush=True)
+            for p in (w.daemon, w.phone, w.bus):
+                if p:
+                    print("     " + "\n     ".join(p.lines[-12:]), flush=True)
+    try:
+        w.stop()
+    except AssertionError as e:
+        failed += 1
+        print("FAIL stop", e)
+    for n in ("watch", "phone", "net"):
+        sh(f"ip netns del {n}", check=False)
+    w.bus.stop(), w.servers.stop(), w.proxy.stop()
+    shutil.rmtree(TMP, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+main()
