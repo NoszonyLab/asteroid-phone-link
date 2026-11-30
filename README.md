@@ -76,7 +76,8 @@ bitbake phone-link asteroid-btsyncd asteroid-settings
 ```
 
 The recipe builds the last commit on `main`. The internet service of `asteroid-btsyncd` is a patch, or comes from
-a branch that has it, with `PHONE_LINK_BTSYNCD_URI`. The packages are in `tmp/deploy/ipk/`.
+[a branch that has it](https://github.com/NoszonyLab/asteroid-btsyncd/tree/feature/internet), with
+`PHONE_LINK_BTSYNCD_URI`. The packages are in `tmp/deploy/ipk/`.
 
 ```sh
 make -C watch check                # tests of the protocol, with sanitizers
