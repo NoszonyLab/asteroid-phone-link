@@ -33,3 +33,24 @@ jobs:
           make -C watch fuzz
           cd watch
           for f in session mux packet sdp; do ./fuzz-$f -max_total_time=30 -print_final_stats=1; done
+
+  settings:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Qt
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates patch fonts-noto-core qt6-declarative-dev-tools qt6-l10n-tools qml6-module-qttest qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript
+
+      - name: Get the settings and the controls
+        run: |
+          get() { git init -q /tmp/$1 && git -C /tmp/$1 fetch -q --depth 1 https://github.com/AsteroidOS/$1 $2 && git -C /tmp/$1 checkout -q FETCH_HEAD; }
+          get asteroid-settings 04c6841b45bdd0778a60f89c2932e925cf31265b
+          get qml-asteroid c1905485d4aa22f964273e93a62ef23c27a7754b
+
+      - name: Test
+        run: tests/settings/run.sh /tmp/asteroid-settings /tmp/qml-asteroid

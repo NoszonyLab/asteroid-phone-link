@@ -1,0 +1,4 @@
+module org.asteroid.settings
+singleton Fake 1.0 Fake.qml
+PhoneLink 1.0 PhoneLink.qml
+TiltToWake 1.0 TiltToWake.qml

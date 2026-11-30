@@ -1,0 +1,15 @@
+module org.asteroid.controls
+singleton Dims 1.0 Dims.qml
+Application 1.0 Application.qml
+HighlightBar 1.0 HighlightBar.qml
+Icon 1.0 Icon.qml
+Label 1.0 Label.qml
+LabeledSwitch 1.0 LabeledSwitch.qml
+LayerStack 1.0 LayerStack.qml
+ListItem 1.0 ListItem.qml
+ListRow 1.0 ListRow.qml
+OptionCycler 1.0 OptionCycler.qml
+RowSeparator 1.0 RowSeparator.qml
+Switch 1.0 Switch.qml
+BorderGestureArea 1.0 BorderGestureArea.qml
+Indicator 1.0 Indicator.qml

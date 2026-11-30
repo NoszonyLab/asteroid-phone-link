@@ -1,0 +1,740 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakub Mendyka <jkmendyka@gmail.com>
+Date: Mon, 30 Nov 2026 16:14:40 +0100
+Subject: [PATCH] Add a page for the phone's internet connection
+
+It shows what phone-linkd (org.asteroidos.PhoneLink) is doing, and switches
+between off, on request and auto, and its fast path over classic Bluetooth.
+Without phone-linkd it is not in the list.
+
+Upstream-Status: Pending
+---
+ i18n/asteroid-settings.en_GB.ts | 105 +++++++++++++++++
+ i18n/asteroid-settings.pl.ts    | 105 +++++++++++++++++
+ src/CMakeLists.txt              |   3 +
+ src/main.cpp                    |   2 +
+ src/phonelink.cpp               | 110 ++++++++++++++++++
+ src/phonelink.h                 |  72 ++++++++++++
+ src/qml/InternetPage.qml        | 199 ++++++++++++++++++++++++++++++++
+ src/qml/main.qml                |   9 ++
+ 8 files changed, 605 insertions(+)
+ create mode 100644 src/phonelink.cpp
+ create mode 100644 src/phonelink.h
+ create mode 100644 src/qml/InternetPage.qml
+
+diff --git a/i18n/asteroid-settings.en_GB.ts b/i18n/asteroid-settings.en_GB.ts
+index d65e4c5..4653b1f 100644
+--- a/i18n/asteroid-settings.en_GB.ts
++++ b/i18n/asteroid-settings.en_GB.ts
+@@ -488,6 +488,111 @@
+         <source>Remove</source>
+         <translation>Remove</translation>
+     </message>
++    <message id="id-internet-page">
++        <location filename="../src/qml/main.qml" line="174"/>
++        <source>Internet</source>
++        <translation>Internet</translation>
++    </message>
++    <message id="id-internet-mode-off">
++        <location filename="../src/qml/InternetPage.qml" line="38"/>
++        <source>Off</source>
++        <translation>Off</translation>
++    </message>
++    <message id="id-internet-mode-request">
++        <location filename="../src/qml/InternetPage.qml" line="40"/>
++        <source>On request</source>
++        <translation>On request</translation>
++    </message>
++    <message id="id-internet-mode-auto">
++        <location filename="../src/qml/InternetPage.qml" line="42"/>
++        <source>Auto</source>
++        <translation>Auto</translation>
++    </message>
++    <message id="id-internet-not-running">
++        <location filename="../src/qml/InternetPage.qml" line="49"/>
++        <source>Not running</source>
++        <translation>Not running</translation>
++    </message>
++    <message id="id-internet-off">
++        <location filename="../src/qml/InternetPage.qml" line="52"/>
++        <source>Internet off</source>
++        <translation>Internet off</translation>
++    </message>
++    <message id="id-internet-no-phone">
++        <location filename="../src/qml/InternetPage.qml" line="55"/>
++        <source>Phone not connected</source>
++        <translation>Phone not connected</translation>
++    </message>
++    <message id="id-internet-phone-offline">
++        <location filename="../src/qml/InternetPage.qml" line="58"/>
++        <source>Phone offline</source>
++        <translation>Phone offline</translation>
++    </message>
++    <message id="id-internet-online">
++        <location filename="../src/qml/InternetPage.qml" line="61"/>
++        <source>Online</source>
++        <translation>Online</translation>
++    </message>
++    <message id="id-internet-idle">
++        <location filename="../src/qml/InternetPage.qml" line="63"/>
++        <source>Idle</source>
++        <translation>Idle</translation>
++    </message>
++    <message id="id-internet-wifi-first">
++        <location filename="../src/qml/InternetPage.qml" line="76"/>
++        <source>WiFi is used first</source>
++        <translation>WiFi is used first</translation>
++    </message>
++    <message id="id-internet-classic">
++        <location filename="../src/qml/InternetPage.qml" line="71"/>
++        <source>Classic Bluetooth</source>
++        <translation>Classic Bluetooth</translation>
++    </message>
++    <message id="id-internet-le">
++        <location filename="../src/qml/InternetPage.qml" line="73"/>
++        <source>Bluetooth LE</source>
++        <translation>Bluetooth LE</translation>
++    </message>
++    <message id="id-internet-fast-pair">
++        <location filename="../src/qml/InternetPage.qml" line="91"/>
++        <source>Pair the phone again</source>
++        <translation>Pair the phone again</translation>
++    </message>
++    <message id="id-internet-fast-update">
++        <location filename="../src/qml/InternetPage.qml" line="94"/>
++        <source>Update AsteroidOS Sync</source>
++        <translation>Update AsteroidOS Sync</translation>
++    </message>
++    <message id="id-internet-fast-not-possible">
++        <location filename="../src/qml/InternetPage.qml" line="97"/>
++        <source>Not possible with this phone</source>
++        <translation>Not possible with this phone</translation>
++    </message>
++    <message id="id-internet-fast-phone-off">
++        <location filename="../src/qml/InternetPage.qml" line="100"/>
++        <source>Switched off on the phone</source>
++        <translation>Switched off on the phone</translation>
++    </message>
++    <message id="id-internet-fast-saving">
++        <location filename="../src/qml/InternetPage.qml" line="104"/>
++        <source>Not while saving power</source>
++        <translation>Not while saving power</translation>
++    </message>
++    <message id="id-internet-fast-description">
++        <location filename="../src/qml/InternetPage.qml" line="108"/>
++        <source>For large transfers</source>
++        <translation>For large transfers</translation>
++    </message>
++    <message id="id-internet-mode">
++        <location filename="../src/qml/InternetPage.qml" line="172"/>
++        <source>Use</source>
++        <translation>Use</translation>
++    </message>
++    <message id="id-internet-fast">
++        <location filename="../src/qml/InternetPage.qml" line="187"/>
++        <source>Fast path</source>
++        <translation>Fast path</translation>
++    </message>
+ </context>
+ <context>
+     <name>AboutPage</name>
+diff --git a/i18n/asteroid-settings.pl.ts b/i18n/asteroid-settings.pl.ts
+index ebed7d4..001c04f 100644
+--- a/i18n/asteroid-settings.pl.ts
++++ b/i18n/asteroid-settings.pl.ts
+@@ -488,6 +488,111 @@
+         <source>Remove</source>
+         <translation>Usuń</translation>
+     </message>
++    <message id="id-internet-page">
++        <location filename="../src/qml/main.qml" line="174"/>
++        <source>Internet</source>
++        <translation>Internet</translation>
++    </message>
++    <message id="id-internet-mode-off">
++        <location filename="../src/qml/InternetPage.qml" line="38"/>
++        <source>Off</source>
++        <translation>Wył.</translation>
++    </message>
++    <message id="id-internet-mode-request">
++        <location filename="../src/qml/InternetPage.qml" line="40"/>
++        <source>On request</source>
++        <translation>Na żądanie</translation>
++    </message>
++    <message id="id-internet-mode-auto">
++        <location filename="../src/qml/InternetPage.qml" line="42"/>
++        <source>Auto</source>
++        <translation>Auto</translation>
++    </message>
++    <message id="id-internet-not-running">
++        <location filename="../src/qml/InternetPage.qml" line="49"/>
++        <source>Not running</source>
++        <translation>Nie działa</translation>
++    </message>
++    <message id="id-internet-off">
++        <location filename="../src/qml/InternetPage.qml" line="52"/>
++        <source>Internet off</source>
++        <translation>Internet wyłączony</translation>
++    </message>
++    <message id="id-internet-no-phone">
++        <location filename="../src/qml/InternetPage.qml" line="55"/>
++        <source>Phone not connected</source>
++        <translation>Telefon niepołączony</translation>
++    </message>
++    <message id="id-internet-phone-offline">
++        <location filename="../src/qml/InternetPage.qml" line="58"/>
++        <source>Phone offline</source>
++        <translation>Telefon bez internetu</translation>
++    </message>
++    <message id="id-internet-online">
++        <location filename="../src/qml/InternetPage.qml" line="61"/>
++        <source>Online</source>
++        <translation>Online</translation>
++    </message>
++    <message id="id-internet-idle">
++        <location filename="../src/qml/InternetPage.qml" line="63"/>
++        <source>Idle</source>
++        <translation>Bezczynny</translation>
++    </message>
++    <message id="id-internet-wifi-first">
++        <location filename="../src/qml/InternetPage.qml" line="76"/>
++        <source>WiFi is used first</source>
++        <translation>Najpierw używane jest Wi-Fi</translation>
++    </message>
++    <message id="id-internet-classic">
++        <location filename="../src/qml/InternetPage.qml" line="71"/>
++        <source>Classic Bluetooth</source>
++        <translation>Klasyczny Bluetooth</translation>
++    </message>
++    <message id="id-internet-le">
++        <location filename="../src/qml/InternetPage.qml" line="73"/>
++        <source>Bluetooth LE</source>
++        <translation>Bluetooth LE</translation>
++    </message>
++    <message id="id-internet-fast-pair">
++        <location filename="../src/qml/InternetPage.qml" line="91"/>
++        <source>Pair the phone again</source>
++        <translation>Sparuj telefon ponownie</translation>
++    </message>
++    <message id="id-internet-fast-update">
++        <location filename="../src/qml/InternetPage.qml" line="94"/>
++        <source>Update AsteroidOS Sync</source>
++        <translation>Zaktualizuj AsteroidOS Sync</translation>
++    </message>
++    <message id="id-internet-fast-not-possible">
++        <location filename="../src/qml/InternetPage.qml" line="97"/>
++        <source>Not possible with this phone</source>
++        <translation>Niemożliwy z tym telefonem</translation>
++    </message>
++    <message id="id-internet-fast-phone-off">
++        <location filename="../src/qml/InternetPage.qml" line="100"/>
++        <source>Switched off on the phone</source>
++        <translation>Wyłączony w telefonie</translation>
++    </message>
++    <message id="id-internet-fast-saving">
++        <location filename="../src/qml/InternetPage.qml" line="104"/>
++        <source>Not while saving power</source>
++        <translation>Nie podczas oszczędzania energii</translation>
++    </message>
++    <message id="id-internet-fast-description">
++        <location filename="../src/qml/InternetPage.qml" line="108"/>
++        <source>For large transfers</source>
++        <translation>Do dużych transferów</translation>
++    </message>
++    <message id="id-internet-mode">
++        <location filename="../src/qml/InternetPage.qml" line="172"/>
++        <source>Use</source>
++        <translation>Używaj</translation>
++    </message>
++    <message id="id-internet-fast">
++        <location filename="../src/qml/InternetPage.qml" line="187"/>
++        <source>Fast path</source>
++        <translation>Szybki tor</translation>
++    </message>
+ </context>
+ <context>
+     <name>AboutPage</name>
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 127b351..759756c 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -12,6 +12,7 @@ qt_add_dbus_interfaces(
+ set(
+ 	SRC
+ 	main.cpp
++	phonelink.cpp
+ 	sysinfo.cpp
+ 	taptowake.cpp
+ 	tilttowake.cpp
+@@ -26,6 +27,7 @@ set(
+ )
+ set(
+ 	HEADERS
++	phonelink.h
+ 	sysinfo.h
+ 	taptowake.h
+ 	tilttowake.h
+@@ -58,6 +60,7 @@ asteroid_app_qml_module(asteroid-settings
+ 	qml/WatchfaceSettingsContainer.qml
+ 	qml/WiFiConnectionDialog.qml
+ 	qml/WiFiPage.qml
++	qml/InternetPage.qml
+ 	qml/LauncherPage.qml
+ 	qml/USBPage.qml
+ 	qml/PowerPage.qml
+diff --git a/src/main.cpp b/src/main.cpp
+index 69f1fcc..80a2a76 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -26,6 +26,7 @@
+ #include "volumecontrol.h"
+ #include "tilttowake.h"
+ #include "taptowake.h"
++#include "phonelink.h"
+ #include "sysinfo.h"
+ #include "watchfacehelper.h"
+ #include "watchfacestoremodel.h"
+@@ -39,6 +40,7 @@ int main(int argc, char *argv[])
+     qmlRegisterType<VolumeControl>("org.asteroid.settings", 1, 0, "VolumeControl");
+     qmlRegisterType<TiltToWake>("org.asteroid.settings", 1, 0, "TiltToWake");
+     qmlRegisterType<TapToWake>("org.asteroid.settings", 1, 0, "TapToWake");
++    qmlRegisterType<PhoneLink>("org.asteroid.settings", 1, 0, "PhoneLink");
+     qmlRegisterType<SysInfo>("org.asteroid.settings", 1, 0, "SysInfo");
+     // Singletons: one store backend for the whole app. A creatable type would
+     // construct a full backend (watchers, network manager, directory scans)
+diff --git a/src/phonelink.cpp b/src/phonelink.cpp
+new file mode 100644
+index 0000000..2841779
+--- /dev/null
++++ b/src/phonelink.cpp
+@@ -0,0 +1,110 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "phonelink.h"
++
++#include <QDBusMessage>
++#include <QDBusPendingCallWatcher>
++#include <QDBusPendingReply>
++#include <QDBusServiceWatcher>
++
++static const char *SERVICE = "org.asteroidos.PhoneLink";
++static const char *PATH = "/org/asteroidos/PhoneLink";
++static const char *INTERFACE = "org.asteroidos.PhoneLink1";
++static const char *ADMIN_INTERFACE = "org.asteroidos.PhoneLink1.Admin";
++static const char *PROPERTIES_INTERFACE = "org.freedesktop.DBus.Properties";
++
++PhoneLink::PhoneLink(QObject *parent) :
++    QObject(parent),
++    m_bus(QDBusConnection::systemBus())
++{
++    auto watcher = new QDBusServiceWatcher(SERVICE, m_bus,
++        QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration, this);
++    connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, &PhoneLink::query);
++    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, &PhoneLink::gone);
++    m_bus.connect(SERVICE, PATH, PROPERTIES_INTERFACE, "PropertiesChanged",
++        this, SLOT(propertiesChanged(QString,QVariantMap,QStringList)));
++    query();
++}
++
++void PhoneLink::query()
++{
++    auto message = QDBusMessage::createMethodCall(SERVICE, PATH, PROPERTIES_INTERFACE, "GetAll");
++    message << QString(INTERFACE);
++    message.setAutoStartService(false);
++
++    delete m_query;
++    m_query = new QDBusPendingCallWatcher(m_bus.asyncCall(message), this);
++    connect(m_query, &QDBusPendingCallWatcher::finished, this, &PhoneLink::queried);
++}
++
++void PhoneLink::queried(QDBusPendingCallWatcher *watcher)
++{
++    QDBusPendingReply<QVariantMap> reply = *watcher;
++
++    m_query = nullptr;
++    watcher->deleteLater();
++    m_running = reply.isValid();
++    m_values = m_running ? reply.value() : QVariantMap();
++    emit changed();
++}
++
++void PhoneLink::gone()
++{
++    // nor an answer from before
++    delete m_query;
++    m_query = nullptr;
++    m_running = false;
++    m_values.clear();
++    emit changed();
++}
++
++void PhoneLink::propertiesChanged(const QString &interface, const QVariantMap &values, const QStringList &invalidated)
++{
++    if (interface != INTERFACE)
++        return;
++    if (!m_running || !invalidated.isEmpty()) {
++        query();
++        return;
++    }
++    m_values.insert(values);
++    emit changed();
++}
++
++void PhoneLink::setMode(const QString &mode)
++{
++    call("SetMode", mode);
++}
++
++void PhoneLink::setFastMode(const QString &mode)
++{
++    call("SetFast", mode);
++}
++
++void PhoneLink::call(const QString &method, const QString &argument)
++{
++    auto message = QDBusMessage::createMethodCall(SERVICE, PATH, ADMIN_INTERFACE, method);
++    message << argument;
++    message.setAutoStartService(false);
++
++    auto watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(message), this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [method](QDBusPendingCallWatcher *watcher) {
++        if (watcher->isError())
++            qWarning("PhoneLink: %s: %s", qPrintable(method), qPrintable(watcher->error().message()));
++        watcher->deleteLater();
++    });
++}
+diff --git a/src/phonelink.h b/src/phonelink.h
+new file mode 100644
+index 0000000..464293d
+--- /dev/null
++++ b/src/phonelink.h
+@@ -0,0 +1,72 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef PHONELINK_H
++#define PHONELINK_H
++
++#include <QDBusConnection>
++#include <QObject>
++#include <QVariantMap>
++
++class QDBusPendingCallWatcher;
++
++/* The phone's internet connection: phone-linkd on the system bus */
++class PhoneLink : public QObject
++{
++    Q_OBJECT
++    Q_PROPERTY(bool running READ running NOTIFY changed)
++    Q_PROPERTY(QString mode READ mode NOTIFY changed)
++    Q_PROPERTY(QString state READ state NOTIFY changed)
++    Q_PROPERTY(bool online READ online NOTIFY changed)
++    Q_PROPERTY(QString fast READ fast NOTIFY changed)
++    Q_PROPERTY(QString fastMode READ fastMode NOTIFY changed)
++    Q_PROPERTY(QString fastReason READ fastReason NOTIFY changed)
++
++public:
++    explicit PhoneLink(QObject *parent = nullptr);
++
++    bool running() const { return m_running; }
++    QString mode() const { return m_values.value("Mode").toString(); }
++    QString state() const { return m_values.value("State").toString(); }
++    bool online() const { return m_values.value("Online").toBool(); }
++    QString fast() const { return m_values.value("Fast").toString(); }
++    QString fastMode() const { return m_values.value("FastMode").toString(); }
++    QString fastReason() const { return m_values.value("FastReason").toString(); }
++
++    // The properties change when phone-linkd says so
++    Q_INVOKABLE void setMode(const QString &mode);
++    Q_INVOKABLE void setFastMode(const QString &mode);
++
++signals:
++    void changed();
++
++private slots:
++    void query();
++    void gone();
++    void queried(QDBusPendingCallWatcher *watcher);
++    void propertiesChanged(const QString &interface, const QVariantMap &values, const QStringList &invalidated);
++
++private:
++    void call(const QString &method, const QString &argument);
++
++    QDBusConnection m_bus;
++    QDBusPendingCallWatcher *m_query = nullptr;
++    QVariantMap m_values;
++    bool m_running = false;
++};
++
++#endif // PHONELINK_H
+diff --git a/src/qml/InternetPage.qml b/src/qml/InternetPage.qml
+new file mode 100644
+index 0000000..0ac57f3
+--- /dev/null
++++ b/src/qml/InternetPage.qml
+@@ -0,0 +1,199 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++import QtQuick
++import org.asteroid.controls
++import org.asteroid.utils
++import org.asteroid.settings
++import Connman
++
++Item {
++    id: root
++
++    property int depth
++    property var pop
++
++    readonly property bool switchedOn: phoneLink.mode === "request" || phoneLink.mode === "auto"
++    readonly property bool linked: phoneLink.running && switchedOn
++                                   && (phoneLink.state === "idle" || phoneLink.state === "active")
++    readonly property bool classic: phoneLink.fast === "on"
++    property string rowHeight: Dims.h(25)
++
++    property var modeLabels: [
++        //% "Off"
++        qsTrId("id-internet-mode-off"),
++        //% "On request"
++        qsTrId("id-internet-mode-request"),
++        //% "Auto"
++        qsTrId("id-internet-mode-auto")
++    ]
++    property var modeValues: ["off", "request", "auto"]
++
++    function stateText() {
++        if (!phoneLink.running)
++            //% "Not running"
++            return qsTrId("id-internet-not-running")
++        if (!switchedOn)
++            //% "Internet off"
++            return qsTrId("id-internet-off")
++        if (!linked)
++            //% "Phone not connected"
++            return btStatus.powered ? qsTrId("id-internet-no-phone") : qsTrId("id-bluetooth-off")
++        if (!phoneLink.online)
++            //% "Phone offline"
++            return qsTrId("id-internet-phone-offline")
++        if (phoneLink.state === "active" || classic)
++            //% "Online"
++            return qsTrId("id-internet-online")
++        //% "Idle"
++        return qsTrId("id-internet-idle")
++    }
++
++    function pathText() {
++        var lines = []
++        if (linked && phoneLink.online)
++            lines.push(classic
++                //% "Classic Bluetooth"
++                ? qsTrId("id-internet-classic")
++                //% "Bluetooth LE"
++                : qsTrId("id-internet-le"))
++        if (phoneLink.running && switchedOn && wifiStatus.connected)
++            //% "WiFi is used first"
++            lines.push(qsTrId("id-internet-wifi-first"))
++        return lines.join("<br>")
++    }
++
++    // What phone-linkd says about the fast path, as far as the user can do something about it
++    function fastText() {
++        if (!phoneLink.running)
++            return qsTrId("id-internet-not-running")
++        if (!switchedOn)
++            return qsTrId("id-internet-off")
++        if (phoneLink.fastMode === "auto" && linked) {
++            switch (phoneLink.fastReason) {
++            case "no authenticated classic key, pair again":
++            case "the phone has lost the classic key, pair again":
++                //% "Pair the phone again"
++                return qsTrId("id-internet-fast-pair")
++            case "the phone's app is older":
++                //% "Update AsteroidOS Sync"
++                return qsTrId("id-internet-fast-update")
++            case "no public address":
++                //% "Not possible with this phone"
++                return qsTrId("id-internet-fast-not-possible")
++            case "switched off on the phone":
++                //% "Switched off on the phone"
++                return qsTrId("id-internet-fast-phone-off")
++            case "power saving":
++            case "the phone saves power":
++                //% "Not while saving power"
++                return qsTrId("id-internet-fast-saving")
++            }
++        }
++        //% "For large transfers"
++        return qsTrId("id-internet-fast-description")
++    }
++
++    BluetoothStatus { id: btStatus }
++
++    NetworkTechnology {
++        id: wifiStatus
++        path: "/net/connman/technology/wifi"
++    }
++
++    PhoneLink { id: phoneLink }
++
++    Flickable {
++        anchors.fill: parent
++        contentHeight: contentColumn.implicitHeight
++
++        Column {
++            id: contentColumn
++            anchors.fill: parent
++
++            Item {
++                // looks like a StatusPage, as the one of the WiFi
++                width: parent.width
++                height: width * 0.52
++
++                Rectangle {
++                    id: statusIconBackground
++                    anchors.centerIn: parent
++                    anchors.verticalCenterOffset: -parent.width * 0.1
++                    color: "black"
++                    radius: width / 2
++                    opacity: root.linked ? 0.4 : 0.2
++                    width: parent.width * 0.25
++                    height: width
++                }
++                Icon {
++                    anchors.fill: statusIconBackground
++                    anchors.margins: parent.width * 0.06
++                    name: root.linked ? "ios-cloud-done-outline" : "ios-cloud-outline"
++                }
++                Label {
++                    anchors {
++                        left: parent.left
++                        right: parent.right
++                        leftMargin: parent.width * 0.04
++                        rightMargin: parent.width * 0.04
++                        verticalCenter: parent.verticalCenter
++                        verticalCenterOffset: parent.width * 0.14
++                    }
++                    font.pixelSize: parent.width * 0.05
++                    horizontalAlignment: Text.AlignHCenter
++                    verticalAlignment: Text.AlignVCenter
++                    wrapMode: Text.Wrap
++                    text: "<h3>" + root.stateText() + "</h3>\n" + root.pathText()
++                }
++            }
++
++            OptionCycler {
++                id: modeCycler
++                width: parent.width
++                height: rowHeight
++                enabled: phoneLink.running
++                opacity: enabled ? 1.0 : 0.6
++                //% "Use"
++                text: qsTrId("id-internet-mode")
++                valueArray: modeLabels
++                currentValue: modeLabels[modeValues.indexOf(phoneLink.mode)] || ""
++                onValueChanged: (value) => phoneLink.setMode(modeValues[modeLabels.indexOf(value)])
++            }
++
++            RowSeparator {}
++
++            LabeledSwitch {
++                id: fastSwitch
++                width: parent.width
++                height: Dims.h(30)
++                enabled: phoneLink.running && root.switchedOn
++                opacity: enabled ? 1.0 : 0.6
++                //% "Fast path"
++                text: qsTrId("id-internet-fast") + "<br><font size='2'>" + root.fastText() + "</font>"
++                checked: phoneLink.fastMode === "auto"
++                onClicked: {
++                    phoneLink.setFastMode(phoneLink.fastMode === "auto" ? "off" : "auto")
++                    // shows what phone-linkd has, not what it was asked for
++                    checked = Qt.binding(() => phoneLink.fastMode === "auto")
++                }
++            }
++
++            Item { width: parent.width; height: Dims.l(15) }
++        }
++    }
++}
+diff --git a/src/qml/main.qml b/src/qml/main.qml
+index 23791bc..3634b58 100644
+--- a/src/qml/main.qml
++++ b/src/qml/main.qml
+@@ -46,6 +46,7 @@ Application {
+     Component { id: languageLayer;              LanguagePage   { } }
+     Component { id: bluetoothLayer;             BluetoothPage  { } }
+     Component { id: wifiLayer;                  WiFiPage       { } }
++    Component { id: internetLayer;              InternetPage   { } }
+     Component { id: displayLayer;               DisplayPage    { } }
+     Component { id: soundLayer;                 SoundPage      { } }
+     Component { id: nightstandLayer;            NightstandPage { } }
+@@ -59,6 +60,7 @@ Application {
+     Component { id: aboutLayer;                 AboutPage      { } }
+ 
+     TiltToWake { id: tiltToWake }
++    PhoneLink { id: phoneLink }
+ 
+     LayerStack {
+         id: layerStack
+@@ -167,6 +169,13 @@ Application {
+                     onClicked: layerStack.push(wifiLayer)
+                     visible: DeviceSpecs.hasWlan
+                 }
++                ListItem {
++                    //% "Internet"
++                    title: qsTrId("id-internet-page")
++                    iconName: "ios-cloud-outline"
++                    onClicked: layerStack.push(internetLayer)
++                    visible: phoneLink.running
++                }
+                 ListItem {
+                     //% "USB"
+                     title: qsTrId("id-usb-page")
+-- 
+2.56.1
+

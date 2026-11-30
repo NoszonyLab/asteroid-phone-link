@@ -1,0 +1,3 @@
+module Connman
+singleton Wifi 1.0 Wifi.qml
+NetworkTechnology 1.0 NetworkTechnology.qml
