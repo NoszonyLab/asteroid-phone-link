@@ -34,5 +34,7 @@ const char *fast_state(void);
 const char *fast_reason(void);
 const char *fast_mode_name(enum fast_mode m);
 void fast_set_mode(enum fast_mode m);
+/* The mode that was set before a restart */
+void fast_load(void);
 extern enum fast_mode fast_mode;
 #endif

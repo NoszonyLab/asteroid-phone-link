@@ -5,6 +5,7 @@
 /watch/test-session
 /watch/test-packet
 /watch/test-sdp
+/watch/test-save
 /watch/fuzz-sdp
 /watch/fuzz-session
 /watch/fuzz-mux

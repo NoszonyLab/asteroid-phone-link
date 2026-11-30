@@ -513,6 +513,50 @@ def test_modes(w):
     w.get(1000)
 
 
+def test_saved(w):
+    """The settings survive a restart, and a write that was interrupted; both are announced."""
+    w.fresh(fast=400_000)
+    mon = Proc("watch", ["dbus-monitor", "--address", f"unix:path={TMP}/bus", "type='signal',interface='org.freedesktop.DBus.Properties'"])
+    mon.wait("NameAcquired")
+    w.ctl("fast off")
+    mon.wait("FastMode")
+    mon.wait("switched off")
+    w.ctl("mode request")
+    mon.stop()
+    w.daemon.stop()
+    w.start()
+    assert w.status("Mode") == "request" and w.status("FastMode") == "off", w.status()
+    # it died before the new file took the place of the old one
+    w.daemon.stop()
+    for f in ("mode", "fast"):
+        open(f"{w.state}/{f}.new", "w").write("au")
+    w.start()
+    assert w.status("Mode") == "request" and w.status("FastMode") == "off", w.status()
+    # nothing can be written: told, and still obeyed until the restart
+    for f in ("mode", "fast"):
+        os.unlink(f"{w.state}/{f}.new")
+        os.mkdir(f"{w.state}/{f}.new")
+    w.ctl("mode off")
+    w.ctl("fast auto")
+    assert w.status("Mode") == "off" and w.status("FastMode") == "auto" and w.daemon.has("/mode: "), w.daemon.lines
+    w.daemon.stop()
+    w.start()
+    assert w.status("Mode") == "request" and w.status("FastMode") == "off", w.status()
+    for f in ("mode", "fast"):
+        os.rmdir(f"{w.state}/{f}.new")
+    # killed in the middle of many
+    for i in range(10):
+        p = Proc("watch", ["sh", "-c", f"while :; do {w.ctlbin} mode off; {w.ctlbin} fast off; {w.ctlbin} mode request; done"], **w.bus_env)
+        time.sleep(0.2 + i * 0.013)
+        w.daemon.stop(signal.SIGKILL)
+        p.stop(signal.SIGKILL)
+        w.start()
+        assert w.status("Mode") in ("off", "request") and w.status("FastMode") == "off", w.status()
+    w.ctl("fast auto")
+    w.ctl("mode auto")
+    until(lambda: w.status("Psm") == "0xd7")
+
+
 # a D-Bus client without libraries: says hello, calls Acquire, stays
 HOLD = r'''
 import os,socket,struct,time

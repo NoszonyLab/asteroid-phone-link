@@ -279,8 +279,8 @@ static const sd_bus_vtable vtable[] = {
     SD_BUS_PROPERTY("Psm", "q", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_PROPERTY("Link", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_PROPERTY("Fast", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
-    SD_BUS_PROPERTY("FastReason", "s", prop_state, 0, 0),
-    SD_BUS_PROPERTY("FastMode", "s", prop_state, 0, 0),
+    SD_BUS_PROPERTY("FastReason", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+    SD_BUS_PROPERTY("FastMode", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_PROPERTY("LeBytes", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("LinkWaitMs", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("WindowWaitMs", "t", prop_state, 0, 0),
@@ -306,7 +306,8 @@ static const sd_bus_vtable admin[] = {
 void bus_changed(void)
 {
     if (bus)
-        sd_bus_emit_properties_changed(bus, PATH, IFACE, "State", "Online", "Metered", "Mode", "Psm", "Link", "Fast", NULL);
+        sd_bus_emit_properties_changed(bus, PATH, IFACE, "State", "Online", "Metered", "Mode", "Psm", "Link", "Fast",
+                                       "FastReason", "FastMode", NULL);
 }
 
 void bus_process(void)

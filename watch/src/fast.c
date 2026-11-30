@@ -11,6 +11,7 @@
 
 #include "hci.h"
 #include "plink.h"
+#include "save.h"
 #include "sdp.h"
 #include "wake.h"
 
@@ -757,9 +758,19 @@ void fast_describe(char *out, size_t len)
              s->stash_bytes);
 }
 
+void fast_load(void)
+{
+    int m = save_load(cfg.state_dir, "fast", modes, FM_AUTO + 1);
+
+    if (m >= 0)
+        fast_mode = m;
+}
+
 void fast_set_mode(enum fast_mode m)
 {
     fast_mode = m;
+    if (save_store(cfg.state_dir, "fast", modes[m]) < 0)
+        fprintf(stderr, "%s/fast: %m\n", cfg.state_dir);
     if (m == FM_OFF) {
         stop("switched off");
         reason = "switched off";

@@ -6,7 +6,7 @@ SYSTEMD = $(shell $(PKG_CONFIG) --cflags --libs libsystemd)
 
 PROTO = src/mux.c src/session.c
 DAEMON = src/main.c src/ev.c src/wake.c src/hci.c src/fast.c src/sdp.c src/tun.c src/packet.c src/flow.c src/link.c \
-	src/speed.c src/bus.c $(PROTO)
+	src/speed.c src/bus.c src/save.c $(PROTO)
 HEADERS = $(wildcard src/*.h)
 
 all: phone-linkd phone-linkctl
@@ -21,14 +21,14 @@ phone-linkctl: src/ctl.c
 phone-linkd-test: $(DAEMON) $(HEADERS)
 	$(CC) $(CFLAGS) -DTEST_TRANSPORT $(LDFLAGS) -o $@ $(DAEMON) $(SYSTEMD)
 
-test-%: tests/test-%.c src/packet.c src/sdp.c $(PROTO) $(HEADERS)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=undefined $(LDFLAGS) -o $@ $< src/packet.c src/sdp.c $(PROTO)
+test-%: tests/test-%.c src/packet.c src/sdp.c src/save.c $(PROTO) $(HEADERS)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=undefined $(LDFLAGS) -o $@ $< src/packet.c src/sdp.c src/save.c $(PROTO)
 
 fuzz-%: tests/fuzz-%.c src/packet.c src/sdp.c $(PROTO) $(HEADERS)
 	$(CLANG) $(CFLAGS) -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -o $@ $< src/packet.c src/sdp.c $(PROTO)
 
-check: test-mux test-session test-packet test-sdp
-	./test-mux && ./test-session && ./test-packet && ./test-sdp
+check: test-mux test-session test-packet test-sdp test-save
+	./test-mux && ./test-session && ./test-packet && ./test-sdp && ./test-save
 
 fuzz: fuzz-session fuzz-mux fuzz-packet fuzz-sdp
 
@@ -40,7 +40,7 @@ install: all
 	install -D -m 0644 data/resolv.conf $(DESTDIR)/etc/resolv-conf.phone-link
 
 clean:
-	rm -f phone-linkd phone-linkd-test phone-linkctl test-mux test-session test-packet test-sdp \
+	rm -f phone-linkd phone-linkd-test phone-linkctl test-mux test-session test-packet test-sdp test-save \
 		fuzz-session fuzz-mux fuzz-packet fuzz-sdp
 
 .PHONY: all check fuzz install clean

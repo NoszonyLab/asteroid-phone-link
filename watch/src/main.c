@@ -13,6 +13,7 @@
 #include "fast.h"
 #include "hci.h"
 #include "plink.h"
+#include "save.h"
 #include "sdp.h"
 #include "tun.h"
 #include "wake.h"
@@ -72,30 +73,17 @@ void state_changed(void)
 
 static void mode_load(void)
 {
-    char path[256], s[16] = "";
-    FILE *f;
+    int m = save_load(cfg.state_dir, "mode", modes, MODE_AUTO + 1);
 
-    snprintf(path, sizeof(path), "%s/mode", cfg.state_dir);
-    if (!(f = fopen(path, "re")))
-        return;
-    if (fscanf(f, "%15s", s) == 1)
-        for (enum mode i = MODE_OFF; i <= MODE_AUTO; i++)
-            if (!strcmp(s, modes[i]))
-                mode = i;
-    fclose(f);
+    if (m >= 0)
+        mode = m;
 }
 
 void mode_set(enum mode m)
 {
-    char path[256];
-    FILE *f;
-
     mode = m;
-    snprintf(path, sizeof(path), "%s/mode", cfg.state_dir);
-    if (!(f = fopen(path, "we")) || fprintf(f, "%s\n", modes[m]) < 0)
-        fprintf(stderr, "%s: %m\n", path);
-    if (f)
-        fclose(f);
+    if (save_store(cfg.state_dir, "mode", modes[m]) < 0)
+        fprintf(stderr, "%s/mode: %m\n", cfg.state_dir);
     flow_update();
     if (m == MODE_OFF)
         link_drop();
@@ -210,6 +198,7 @@ int main(int argc, char **argv)
     mkdir(cfg.state_dir, 0700);
     wake_init(cfg.wake_path);
     mode_load();
+    fast_load();
     if ((fd = tun_open(cfg.tun)) < 0 || flow_start(fd) < 0) {
         perror("interface");
         goto out;
