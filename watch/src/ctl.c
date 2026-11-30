@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <systemd/sd-bus.h>
+#include <unistd.h>
 
 #define NAME "org.asteroidos.PhoneLink"
 #define PATH "/org/asteroidos/PhoneLink"
@@ -40,8 +42,26 @@ static int call(sd_bus_message **reply, const char *method, uint64_t timeout, co
     return r;
 }
 
+static uint64_t number(const char *name)
+{
+    uint64_t v = 0;
+
+    sd_bus_get_property_trivial(bus, NAME, PATH, IFACE, name, NULL, 't', &v);
+    return v;
+}
+
+static void link_text(void)
+{
+    char *v = NULL;
+
+    if (sd_bus_get_property_string(bus, NAME, PATH, IFACE, "Link", NULL, &v) >= 0 && *v)
+        printf("  %s\n", v);
+    free(v);
+}
+
 static int status(void)
 {
+    char *link = NULL;
     static const char *const s[] = { "State", "Mode", "Link", "Fast", "FastReason", "FastMode" };
     static const char *const b[] = { "Online", "Metered" };
     static const char *const t[] = { "RxBytes", "TxBytes", "LeBytes", "FastBytes" };
@@ -49,6 +69,10 @@ static int status(void)
     sd_bus_error e = SD_BUS_ERROR_NULL;
     int r;
 
+    /* asking measures, the answer comes with the next one */
+    if ((r = sd_bus_get_property_string(bus, NAME, PATH, IFACE, "Link", NULL, &link)) >= 0)
+        usleep(200000);
+    free(link);
     for (int i = 0; i < 6; i++) {
         char *v = NULL;
 
@@ -92,11 +116,15 @@ static int status(void)
 static int speed(const char *dir, const char *kb, const char *on)
 {
     uint64_t bytes, ms, first;
+    const char *note;
+    bool bad;
     int64_t ua;
+    uint64_t link = number("LinkWaitMs"), window = number("WindowWaitMs"), le = number("LeBytes"),
+             fast = number("FastBytes");
     sd_bus_message *m = NULL;
 
     if (call(&m, "SpeedTest", 220 * 1000000ULL, "sus", dir, (uint32_t)(kb ? strtoul(kb, NULL, 10) : 256) * 1000, on) < 0 ||
-        sd_bus_message_read(m, "tttx", &bytes, &ms, &first, &ua) < 0)
+        sd_bus_message_read(m, "tttxs", &bytes, &ms, &first, &ua, &note) < 0)
         return 1;
     printf("%s: %" PRIu64 " bytes in %" PRIu64 " ms, %.1f kB/s", dir, bytes, ms, ms ? (double)bytes / ms : 0);
     if (first)
@@ -104,7 +132,15 @@ static int speed(const char *dir, const char *kb, const char *on)
     if (ua)
         printf(", battery %.1f mA", ua / 1000.0);
     putchar('\n');
-    return 0;
+    printf("  bytes on LE %" PRIu64 ", classic %" PRIu64 "; waited %" PRIu64 " ms for the LE link, %" PRIu64
+           " ms for the phone's window\n", number("LeBytes") - le, number("FastBytes") - fast,
+           number("LinkWaitMs") - link, number("WindowWaitMs") - window);
+    link_text();
+    bad = *note;
+    if (bad)
+        printf("  NOT AS ASKED: %s\n", note);
+    sd_bus_message_unref(m);
+    return bad;
 }
 
 static int ping(const char *count, const char *gap)

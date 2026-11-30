@@ -44,7 +44,8 @@ system bus, with `Acquire()` and `Release()`.
 
 A transfer of more than about 100 kB, or one that takes longer than 3 seconds, moves to a classic connection
 while it runs. When that is quiet for 8 seconds it is closed, and when it breaks, everything goes on over LE.
-It is not used while the watch or the phone saves power. The limits are options of `phone-linkd`.
+It is not used while the watch or the phone saves power. The limits are options of `phone-linkd`. The watch calls
+the phone and does not listen for its classic calls, unless `phone-linkd` runs with `-P`.
 
 The classic key comes from pairing over LE. A watch that was paired before has none (`phone-linkctl` says
 *pair again*):

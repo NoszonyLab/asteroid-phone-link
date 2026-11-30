@@ -1,0 +1,18 @@
+Subject: [PATCH] Bluetooth: L2CAP: more credits for LE channels
+
+Ten packets of 230 bytes, with credits that are returned after the sixth and
+arrive in the next connection event, are 1.4 kB per interval: 46 kB/s at 30 ms.
+With 32 the link is the limit and not the channel.
+
+---
+--- a/include/net/bluetooth/l2cap.h
++++ b/include/net/bluetooth/l2cap.h
+@@ -456,7 +456,7 @@
+ #define L2CAP_CONN_PARAM_ACCEPTED	0x0000
+ #define L2CAP_CONN_PARAM_REJECTED	0x0001
+ 
+-#define L2CAP_LE_MAX_CREDITS		10
++#define L2CAP_LE_MAX_CREDITS		32
+ #define L2CAP_LE_DEFAULT_MPS		230
+ 
+ struct l2cap_le_conn_req {

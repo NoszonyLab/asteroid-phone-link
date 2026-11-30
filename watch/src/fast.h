@@ -13,7 +13,6 @@ enum fast_mode { FM_OFF, FM_AUTO };
 /* Why not, in fast_reason() */
 typedef void fast_done(void *arg, bool ok);
 
-void fast_start(void);
 /* The session with the phone has begun or is over (NULL). May classic be used for it? */
 void fast_session(struct session *s, const uint8_t local[6], const uint8_t peer[6], bool classic);
 void fast_control(enum control type, const uint8_t *p, size_t len);
@@ -21,13 +20,16 @@ void fast_control(enum control type, const uint8_t *p, size_t len);
 void fast_traffic(size_t n);
 void fast_flush(void);
 bool fast_busy(void);
-/* A classic connection to this address is being made; the phone turned out to have no key for it */
-bool fast_connecting(const uint8_t peer[6]);
+/* A classic connection to this address is or was being made: whoever pairs now, it is because of that */
+bool fast_called(const uint8_t peer[6]);
+/* The phone turned out to have no key for it */
 void fast_no_key(void);
 /* For the tests: hold it up, or down, until released */
 void fast_hold(bool up, fast_done *done, void *arg);
 void fast_release(void);
 
+/* One line: what is under way, and since when nothing was confirmed */
+void fast_describe(char *out, size_t len);
 const char *fast_state(void);
 const char *fast_reason(void);
 const char *fast_mode_name(enum fast_mode m);

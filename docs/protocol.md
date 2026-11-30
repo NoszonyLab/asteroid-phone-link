@@ -50,7 +50,8 @@ what does not fit the socket.
 | 13 | PING | 8 bytes |
 | 14 | PONG | the same |
 | 15 | CLOSE | code (1) |
-| 128… | | skipped if unknown; other unknown types end the session |
+| 128 | PAD | anything, skipped |
+| 129… | | skipped if unknown; other unknown types end the session |
 
 Kinds: 1 TCP, 2 UDP, 3 SOURCE (who accepts sends that many bytes), 4 SINK (who
 accepts takes everything and then sends FIN). Streams of the watch have odd ids,
@@ -79,6 +80,8 @@ those of the session, so the two paths make one ordered stream of records:
 - A side sends all its records on the fast path from READY on. The other side
   keeps what comes ahead of records that are still on their way over LE.
 - What was sent on the fast path is kept until it is confirmed, 64 KiB at most.
+- A side that gets nothing confirmed for 3 s, or sends all the time and less than
+  25 kB/s for 5 s, closes the fast path.
 - When the fast path is gone, for whatever reason, both sides send RESUME over LE
   and nothing with a number. With the other's RESUME, what is not confirmed goes
   out again, over LE. What had come already is recognized by its number.
@@ -89,17 +92,18 @@ the number of the attempt (1) except for ACK, and:
 
 | type | | contents |
 |---|---|---|
-| 1 | ACK | on the fast path, after every 16 KiB that were passed on |
+| 1 | ACK | on the fast path, after every 8 to 16 KiB that were passed on, and half a second after the last at the latest (feature 2) |
 | 2 | REQUEST | watch to phone |
-| 3 | OFFER | token (16); the phone waits for a connection for 20 s |
+| 3 | OFFER | token (16), RFCOMM channel (1, 0 or missing: not known); the phone waits for a connection, for 20 s |
 | 4 | REFUSE | reason (1): 1 switched off, 2 power saving |
 | 5 | HELLO | token (16); the watch, first record of the fast path |
 | 6 | READY | the phone, first record of the fast path |
 | 7 | CANCEL | watch to phone, before HELLO |
 | 8 | RESUME | over LE |
 
-The phone's RFCOMM service is `00004002-0000-0000-0000-00A57E401D05`, found with
-SDP. It asks for no security, so that a phone never begins to pair because of a
+The phone's RFCOMM service is `00004002-0000-0000-0000-00A57E401D05`. The watch
+connects to the channel of the offer and asks SDP only without one, or if it is
+refused there. The service asks for no security, so that a phone never begins to pair because of a
 stranger. The watch connects with `BT_SECURITY_HIGH`, and only if it has a classic
 key from the authenticated pairing. To the phone, it is the watch that knows the
 token, which went over the encrypted LE channel. Other connections are closed and

@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -13,6 +14,8 @@
 #include "sdp.h"
 #include "wake.h"
 
+#define SOL_RFCOMM 18
+#define RFCOMM_CONNINFO 2
 #define SOL_BLUETOOTH 274
 #define BT_SECURITY 4
 #define BT_SECURITY_HIGH 3
@@ -20,6 +23,18 @@
 #define BTPROTO_RFCOMM 3
 #define TX_BUF 32768
 #define BURST_GAP_MS 1500 /* a pause of this length ends what counts as one transfer */
+#define ANSWER_MS 4000    /* of the phone, over LE */
+#define HELLO_MS 5000
+#define RESUME_MS 10000
+#define TICK_MS 500
+#define HURT_MS 4000      /* of connecting, in which LE carries less than a quarter */
+#define GRACE_MS 3000     /* until the slow path has brought what it still had */
+#define SLOW_TICKS 10
+#define CONFIRM_MS 100
+#define PRIME 4096
+#define STRIKES 3
+#define STRIKE_REST_MS 3000
+#define REFUSE_MS 30000   /* after the last attempt: a pairing that it began may still come */
 #define BURST_RATE 8      /* kB/s: less than that is not something that waits for the link */
 
 struct sockaddr_l2 {
@@ -36,12 +51,14 @@ struct sockaddr_rc {
     uint8_t channel;
 };
 
-enum state { ST_IDLE, ST_PSM, ST_ASKED, ST_SDP, ST_CONNECT, ST_HELLO, ST_ON };
+enum state { ST_IDLE, ST_RETRY, ST_PSM, ST_ASKED, ST_SDP, ST_CONNECT, ST_HELLO, ST_ON };
 
 enum fast_mode fast_mode = FM_AUTO;
 
 static struct session *s;
 static bool possible, key;
+static char lost_key[CLASSIC_KEY]; /* that the phone has no longer */
+static int64_t refuse_until;
 static uint8_t local_addr[6], peer_addr[6];
 static enum state state;
 static struct ev ev = { .fd = -1 };
@@ -51,13 +68,30 @@ static int64_t last_traffic, burst_since, rest_until;
 static uint64_t burst;
 static int rest_ms;
 static const char *reason = "";
+/* Attempts in a row */
+static int tries;
+static int64_t series_until;
+static int channel; /* that the phone has told, 0 if it cannot */
+/* LE while connecting, against what it was before */
+static uint64_t le_rate, le_bytes;
+static int64_t connect_since;
+/* The fast path while it is on */
+static uint64_t confirmed, window_confirmed;
+static int64_t progress, on_since;
+static int busy_ticks, ticks, strikes;
+
 static int hold; /* 1 up, -1 down */
 static fast_done *hold_done;
 static void *hold_arg;
 
 static void on_deadline(void *arg);
 static void on_quiet(void *arg);
-static struct timer deadline = { .cb = on_deadline }, quiet = { .cb = on_quiet };
+static void on_resume(void *arg);
+static void on_tick(void *arg);
+static void on_retry(void *arg);
+static void on_confirm(void *arg);
+static struct timer deadline = { .cb = on_deadline }, quiet = { .cb = on_quiet }, resume = { .cb = on_resume },
+                    tick = { .cb = on_tick }, retry = { .cb = on_retry }, confirm = { .cb = on_confirm };
 
 static const char *const modes[] = { "off", "auto" };
 
@@ -81,7 +115,20 @@ const char *fast_state(void)
 
 bool fast_busy(void)
 {
-    return (state != ST_IDLE && state != ST_ON) || (s && s->fast == FAST_RESUMING);
+    /* on as well: asleep, nobody would close it */
+    return state != ST_IDLE || (s && s->fast == FAST_RESUMING);
+}
+
+/* Why there is no classic key to use, or NULL */
+static const char *no_key(void)
+{
+    char k[CLASSIC_KEY];
+
+    if (cfg.fast_path)
+        return NULL;
+    if (!hci_classic_key(local_addr, peer_addr, k))
+        return "no authenticated classic key, pair again";
+    return *lost_key && !strcmp(k, lost_key) ? "the phone has lost the classic key, pair again" : NULL;
 }
 
 static void tell(bool ok)
@@ -112,25 +159,29 @@ static void stop(const char *why)
     reason = "";
     state = ST_IDLE;
     timer_stop(&quiet);
+    timer_stop(&tick);
+    timer_stop(&retry);
+    timer_stop(&confirm);
+    timer_stop(&deadline);
     close_fd();
+    hci_classic(-1);
     memset(token, 0, sizeof(token));
     burst = 0;
     if (s) {
         if (was == ST_HELLO || was == ST_ON) {
             session_fast_down(s);
-            timer_set(&deadline, cfg.fast_timeout_ms);
-        } else {
-            timer_stop(&deadline);
-            if (was != ST_PSM)
-                session_control(s, PATH_LE, CT_CANCEL, &s->gen, 1);
+            timer_set(&resume, RESUME_MS);
+        } else if (was != ST_PSM && was != ST_RETRY) {
+            session_control(s, PATH_LE, CT_CANCEL, &s->gen, 1);
         }
     }
     state_changed();
 }
 
 /* Worth no second try for a while, and longer each time */
-static void failed(const char *why)
+static void given_up(const char *why)
 {
+    tries = 0;
     rest_ms = rest_ms ? rest_ms * 2 : cfg.fast_rest_ms;
     if (rest_ms > cfg.fast_rest_max_ms)
         rest_ms = cfg.fast_rest_max_ms;
@@ -140,6 +191,22 @@ static void failed(const char *why)
     tell(false);
 }
 
+/* This attempt. The phone's radio may be busy with something else for some
+ * seconds, so there are others, at moments that do not follow a pattern. */
+static void failed(const char *why)
+{
+    int wait = 500 + rand() % 2000;
+
+    if (!s || state == ST_ON || tries >= cfg.fast_attempts || now_ms() + wait >= series_until) {
+        given_up(why);
+        return;
+    }
+    stop(why);
+    reason = why;
+    state = ST_RETRY;
+    timer_set(&retry, wait);
+}
+
 static void on_deadline(void *arg)
 {
     (void)arg;
@@ -147,7 +214,12 @@ static void on_deadline(void *arg)
         failed(state == ST_ASKED ? "no answer" : state == ST_SDP ? "not found in time"
                : state == ST_CONNECT                             ? "not connected in time"
                                                                  : "no greeting");
-    else if (s && s->fast == FAST_RESUMING && !s->error)
+}
+
+static void on_resume(void *arg)
+{
+    (void)arg;
+    if (s && s->fast == FAST_RESUMING && !s->error)
         s->error = "the phone does not take over from the fast path";
 }
 
@@ -163,8 +235,10 @@ static void on_quiet(void *arg)
         timer_set(&quiet, cfg.fast_quiet_ms);
     else if (idle < cfg.fast_quiet_ms)
         timer_set(&quiet, cfg.fast_quiet_ms - idle);
-    else
+    else {
+        strikes = 0;
         stop("quiet");
+    }
 }
 
 static void on_psm(bool saving)
@@ -185,14 +259,14 @@ static void on_psm(bool saving)
             s->gen = 1;
         state = ST_ASKED;
         session_control(s, PATH_LE, CT_REQUEST, &s->gen, 1);
-        timer_set(&deadline, cfg.fast_timeout_ms);
+        timer_set(&deadline, ANSWER_MS);
         state_changed();
     }
 }
 
 static bool can(void)
 {
-    return s && possible && fast_mode == FM_AUTO && state == ST_IDLE && s->fast == FAST_OFF && !s->resend &&
+    return s && possible && fast_mode == FM_AUTO && (state == ST_IDLE || state == ST_RETRY) && s->fast == FAST_OFF && !s->resend &&
            s->mux.online;
 }
 
@@ -200,25 +274,128 @@ static void ask(void)
 {
     if (!can())
         return;
+    timer_stop(&retry);
     /* it can have come in the meantime, with a new pairing */
-    key = cfg.fast_path || hci_classic_key(local_addr, peer_addr);
+    key = !no_key();
     if (!key) {
+        state = ST_IDLE;
         rest_until = now_ms() + cfg.fast_rest_ms;
-        reason = "no authenticated classic key, pair again";
+        reason = no_key();
         tell(false);
         state_changed();
         return;
     }
+    if (state == ST_IDLE) {
+        int64_t lasted = now_ms() - burst_since;
+
+        tries = 0;
+        series_until = now_ms() + cfg.fast_total_ms;
+        le_rate = burst && lasted >= 500 ? burst / lasted : 0;
+    }
+    tries++;
     state = ST_PSM;
     burst = 0;
     bus_power_saving(on_psm);
+}
+
+/* The transfer may be over before the connection is there */
+static bool needed(void)
+{
+    for (int i = 0; s && i < MUX_STREAMS; i++)
+        if (s->mux.st[i].used)
+            return true;
+    return hold == 1;
+}
+
+static void on_retry(void *arg)
+{
+    (void)arg;
+    if (state != ST_RETRY)
+        return;
+    if (!needed())
+        stop("no longer needed");
+    else if (now_ms() >= series_until)
+        given_up(reason);
+    else if (can())
+        ask();
+    else
+        timer_set(&retry, TICK_MS); /* what the last attempt has left behind */
+}
+
+/* Everything but the attempt at hand comes before it */
+static void slow_down(const char *why)
+{
+    if (++strikes < STRIKES) {
+        stop(why);
+        reason = why;
+        rest_until = now_ms() + STRIKE_REST_MS;
+        tell(false);
+    } else {
+        strikes = 0;
+        given_up(why);
+    }
+}
+
+static void on_confirm(void *arg)
+{
+    (void)arg;
+    if (s && state == ST_ON)
+        session_fast_ack(s);
+}
+
+static void on_tick(void *arg)
+{
+    int64_t now = now_ms();
+    bool busy;
+
+    (void)arg;
+    if (!s || state == ST_IDLE)
+        return;
+    timer_set(&tick, TICK_MS);
+    if (state == ST_SDP || state == ST_CONNECT) {
+        if (!needed())
+            stop("no longer needed");
+        else if (hold != 1 && le_rate && now - connect_since >= HURT_MS &&
+            le_bytes < le_rate * (uint64_t)(now - connect_since) / 4)
+            given_up("LE has come to a halt meanwhile");
+        return;
+    }
+    if (state != ST_ON)
+        return;
+    busy = (ev.mask & EPOLLOUT) || s->unacked_bytes >= FAST_UNACKED / 2;
+    if (s->confirmed != confirmed || !s->unacked_bytes)
+        progress = now;
+    confirmed = s->confirmed;
+    if (now - on_since < GRACE_MS && confirmed == window_confirmed) {
+        progress = now;
+        return;
+    }
+    /* what the controller still holds would be in the way of LE, and the next one
+     * had better be a new connection */
+    if (now - progress >= cfg.fast_stall_ms &&
+        ((s->mux.peer_features & MUX_FEATURE_ACKS) || s->unacked_bytes >= FAST_ACK)) {
+        hci_classic_end();
+        slow_down("stalled");
+        return;
+    }
+    busy_ticks += busy;
+    if (++ticks < SLOW_TICKS)
+        return;
+    if (busy_ticks >= SLOW_TICKS * 8 / 10 &&
+        confirmed - window_confirmed < (uint64_t)cfg.fast_min_rate * TICK_MS * SLOW_TICKS) {
+        hci_classic_end();
+        slow_down("slower than LE");
+        return;
+    }
+    ticks = busy_ticks = 0;
+    window_confirmed = confirmed;
 }
 
 static void maybe(void)
 {
     int64_t now = now_ms();
 
-    if (hold || rest_until > now || !can())
+    if (hold || rest_until > now || state != ST_IDLE || !can())
         return;
     if (burst >= cfg.fast_bytes ||
         (now - burst_since >= cfg.fast_queue_ms && burst >= (uint64_t)(now - burst_since) * BURST_RATE))
@@ -235,6 +412,7 @@ void fast_traffic(size_t n)
     }
     last_traffic = now;
     burst += n;
+    le_bytes += n;
     if (state != ST_ON && burst >= cfg.fast_bytes / 16)
         hci_hurry();
     maybe();
@@ -250,6 +428,7 @@ static int nonblocking_connect(int fd, const void *a, socklen_t len)
 }
 
 static void on_fast(void *arg, uint32_t events);
+static void discover(void);
 
 static void connect_to(int channel)
 {
@@ -274,12 +453,21 @@ static void connect_to(int channel)
     memcpy(a.bdaddr, peer_addr, 6);
     ev = (struct ev){ .fd = socket(AF_BLUETOOTH, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, BTPROTO_RFCOMM), .cb = on_fast };
     state = ST_CONNECT;
-    if (ev.fd < 0 || setsockopt(ev.fd, SOL_BLUETOOTH, BT_SECURITY, &sec, sizeof(sec)) < 0 ||
-        nonblocking_connect(ev.fd, &a, sizeof(a)) < 0) {
-        failed("no RFCOMM");
-        return;
-    }
-    ev_set(&ev, EPOLLOUT);
+    if (ev.fd < 0 || setsockopt(ev.fd, SOL_BLUETOOTH, BT_SECURITY, &sec, sizeof(sec)) < 0)
+        given_up("no RFCOMM");
+    else if (nonblocking_connect(ev.fd, &a, sizeof(a)) < 0)
+        failed("not connected"); /* the last one may still be closing */
+    else
+        ev_set(&ev, EPOLLOUT);
+}
+
+static void connecting(void)
+{
+    connect_since = now_ms();
+    refuse_until = connect_since + cfg.fast_timeout_ms + REFUSE_MS;
+    le_bytes = 0;
+    timer_set(&deadline, cfg.fast_timeout_ms);
+    timer_set(&tick, TICK_MS);
 }
 
 static void discover(void)
@@ -354,7 +542,11 @@ static void fast_send(void)
             return;
         }
         if (w <= 0) {
-            failed("send failed");
+            /* the phone can have closed it before it was greeted: one attempt of several */
+            if (state == ST_HELLO)
+                failed("not accepted");
+            else
+                slow_down("send failed");
             return;
         }
         session_sent(s, PATH_FAST, w);
@@ -377,13 +569,30 @@ static void on_fast(void *arg, uint32_t events)
     }
     if (state == ST_CONNECT) {
         uint8_t hello[1 + FAST_TOKEN];
+        bool refused = so_error();
 
-        if (so_error() || (events & (EPOLLHUP | EPOLLERR))) {
-            failed("refused");
+        if (refused || (events & (EPOLLHUP | EPOLLERR))) {
+            /* the channel is not what the phone believed: look it up */
+            if (channel > 0 && now_ms() - connect_since < cfg.fast_timeout_ms / 2) {
+                channel = 0;
+                close_fd();
+                discover();
+            } else {
+                /* or it was connected and closed at once */
+                failed(refused ? "refused" : "not accepted");
+            }
             return;
         }
         setsockopt(ev.fd, SOL_SOCKET, SO_SNDBUF, &(int){ TX_BUF }, sizeof(int));
+        {
+            struct { uint16_t handle; uint8_t class[3]; } info;
+
+            if (!cfg.fast_path &&
+                getsockopt(ev.fd, SOL_RFCOMM, RFCOMM_CONNINFO, &info, &(socklen_t){ sizeof(info) }) == 0)
+                hci_classic(info.handle);
+        }
         state = ST_HELLO;
+        timer_set(&deadline, HELLO_MS);
         session_fast_open(s);
         s->fast = FAST_HELLO;
         hello[0] = s->gen;
@@ -401,31 +610,45 @@ static void on_fast(void *arg, uint32_t events)
         return;
     if (n <= 0) {
         if (state == ST_ON)
-            stop("closed by the phone");
+            slow_down("closed by the phone");
         else
             failed("not accepted");
         return;
     }
     wake_touch();
     fast_traffic(n);
-    session_input(s, PATH_FAST, b, n); /* link_flush() looks for errors */
+    {
+        bool greeting = state == ST_HELLO && !s->error;
+
+        session_input(s, PATH_FAST, b, n); /* link_flush() looks for errors */
+        if (greeting && state == ST_HELLO && s->error) {
+            /* another service has that channel: this attempt, not the session */
+            s->error = NULL;
+            failed("not the phone's service");
+        }
+    }
 }
 
 void fast_flush(void)
 {
+    /* LE can have brought what the records of the fast path waited for */
+    if (s && state == ST_ON && s->rx_unacked && !confirm.at)
+        timer_set(&confirm, CONFIRM_MS);
     if (s && ev.fd >= 0 && (ev.mask & EPOLLOUT) == 0 && session_pending(s, PATH_FAST))
         fast_send();
 }
 
-bool fast_connecting(const uint8_t peer[6])
+bool fast_called(const uint8_t peer[6])
 {
-    return (state == ST_SDP || state == ST_CONNECT) && !memcmp(peer, peer_addr, 6);
+    return now_ms() < refuse_until && !memcmp(peer, peer_addr, 6);
 }
 
 void fast_no_key(void)
 {
-    possible = false;
-    failed("the phone has lost the classic key, pair again");
+    /* Remembered over sessions: BlueZ ends the LE connection as well for it */
+    hci_classic_key(local_addr, peer_addr, lost_key);
+    key = false;
+    given_up("the phone has lost the classic key, pair again");
 }
 
 void fast_control(enum control type, const uint8_t *p, size_t len)
@@ -434,14 +657,19 @@ void fast_control(enum control type, const uint8_t *p, size_t len)
         return;
     switch (type) {
     case CT_OFFER:
-        if (state == ST_ASKED && len == 1 + FAST_TOKEN) {
+        if (state == ST_ASKED && len >= 1 + FAST_TOKEN) {
             memcpy(token, p + 1, FAST_TOKEN);
-            discover();
+            channel = len > 1 + FAST_TOKEN && p[1 + FAST_TOKEN] <= 30 ? p[1 + FAST_TOKEN] : 0;
+            connecting();
+            if (channel)
+                connect_to(channel);
+            else
+                discover();
         }
         break;
     case CT_REFUSE:
         if (state == ST_ASKED)
-            failed(len > 1 && p[1] == 2 ? "the phone saves power" : len > 1 && p[1] == 1 ? "switched off on the phone"
+            given_up(len > 1 && p[1] == 2 ? "the phone saves power" : len > 1 && p[1] == 1 ? "switched off on the phone"
                                                                                        : "refused by the phone");
         break;
     case CT_READY:
@@ -450,22 +678,35 @@ void fast_control(enum control type, const uint8_t *p, size_t len)
         state = ST_ON;
         rest_ms = 0;
         reason = "";
+        tries = 0;
         timer_stop(&deadline);
-        last_traffic = now_ms();
+        last_traffic = progress = on_since = now_ms();
+        confirmed = window_confirmed = s->confirmed;
+        ticks = busy_ticks = 0;
         session_fast_up(s);
+        /* A connection that only receives is seen to crawl, one that has sent is not: send */
+        mux_pad(&s->mux, PRIME);
         timer_set(&quiet, cfg.fast_quiet_ms);
         fprintf(stderr, "fast path: on\n");
         tell(true);
         state_changed();
         break;
     case CT_RESUME:
-        if (state != ST_IDLE)
+        if (state == ST_HELLO || state == ST_ON) {
             stop("ended by the phone");
-        timer_stop(&deadline);
+            reason = "ended by the phone";
+            tell(false);
+        }
+        timer_stop(&resume);
         break;
     default:
         break;
     }
+}
+
+static void page_scan(void)
+{
+    hci_no_page_scan(possible && fast_mode == FM_AUTO && !cfg.fast_path && cfg.no_page_scan ? peer_addr : NULL);
 }
 
 void fast_session(struct session *new, const uint8_t local[6], const uint8_t peer[6], bool classic)
@@ -474,11 +715,12 @@ void fast_session(struct session *new, const uint8_t local[6], const uint8_t pee
         s = NULL; /* nothing more to say to it */
         stop("the phone is gone");
     }
-    timer_stop(&deadline);
+    timer_stop(&resume);
     tell(false);
     s = new;
+    tries = 0;
     burst = 0;
-    rest_until = rest_ms = 0;
+    rest_until = rest_ms = strikes = 0;
     possible = key = false;
     reason = "";
     if (!s)
@@ -491,18 +733,46 @@ void fast_session(struct session *new, const uint8_t local[6], const uint8_t pee
         reason = "no public address";
     else
         possible = true;
-    key = possible && (cfg.fast_path || hci_classic_key(local_addr, peer_addr));
-    if (possible && !key)
-        reason = "no authenticated classic key, pair again";
-    if (possible && !cfg.fast_path && cfg.no_page_scan)
-        hci_no_page_scan(peer_addr);
+    if (possible) {
+        const char *why = no_key();
+
+        key = !why;
+        if (why)
+            reason = why;
+    }
+    page_scan();
+}
+
+void fast_describe(char *out, size_t len)
+{
+    char classic[80];
+
+    if (state != ST_ON) {
+        snprintf(out, len, "fast path %s", fast_state());
+        return;
+    }
+    hci_classic_describe(classic, sizeof(classic));
+    snprintf(out, len, "%s, unconfirmed %zu for %lld ms, %s, ahead %zu", classic, s->unacked_bytes,
+             (long long)(s->unacked_bytes ? now_ms() - progress : 0), ev.mask & EPOLLOUT ? "socket full" : "socket free",
+             s->stash_bytes);
 }
 
 void fast_set_mode(enum fast_mode m)
 {
     fast_mode = m;
-    if (m == FM_OFF)
+    if (m == FM_OFF) {
         stop("switched off");
+        reason = "switched off";
+        tell(false);
+    } else {
+        lost_key[0] = 0;
+        key = possible && !no_key();
+        reason = possible && !key ? no_key() : "";
+    }
+    if (s && possible && m == FM_OFF)
+        hci_page_scan(peer_addr);
+    else if (s)
+        page_scan();
     rest_until = rest_ms = 0;
     state_changed();
 }

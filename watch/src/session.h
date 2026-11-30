@@ -10,7 +10,7 @@
 #define REC_SEND (MUX_HDR + MUX_DGRAM)   /* sent, or less for a smaller MTU */
 #define REC_CONTROL 0x8000u
 #define FAST_UNACKED 65536               /* sent on the fast path and not yet confirmed */
-#define FAST_ACK 16384
+#define FAST_ACK 8192
 #define FAST_TOKEN 16
 
 enum path { PATH_LE, PATH_FAST, PATHS };
@@ -50,6 +50,7 @@ struct session {
     size_t stash_bytes;
     uint64_t bytes[PATHS]; /* both ways */
     uint32_t resent;
+    uint64_t confirmed; /* bytes of the fast path */
 };
 
 void session_init(struct session *s, size_t mtu, uint8_t features, const struct mux_ops *ops,
@@ -67,6 +68,8 @@ void session_control(struct session *s, enum path path, enum control type, const
 void session_fast_open(struct session *s);
 /* The peer has proved itself on the fast path: records go there */
 void session_fast_up(struct session *s);
+/* Confirms what came, if there is anything */
+void session_fast_ack(struct session *s);
 /* The fast path is gone, for whatever reason, or the attempt is given up */
 void session_fast_down(struct session *s);
 #endif

@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -59,6 +60,8 @@ static struct ev listener = { .fd = -1 };
 static unsigned failures;
 static uint32_t sessions, refused;
 static uint64_t old_rx, old_tx, old_path[PATHS];
+static uint64_t wait_link, wait_window;
+static int64_t wait_at;
 
 static void on_conn(void *arg, uint32_t events);
 static void listen_again(void *arg);
@@ -160,8 +163,53 @@ static void conn_send(struct conn *c)
     ev_set(&c->ev, EPOLLIN);
 }
 
+/* The time since the last call belongs to what is true now */
+static void account(void)
+{
+    int64_t now = now_ms(), since = now - wait_at;
+
+    wait_at = now;
+    /* longer than anything that waits is polled: was asleep, or idle */
+    if (!active || since > 2000 || active->s.fast != FAST_OFF)
+        return;
+    if (active->blocked)
+        wait_link += since;
+    else if (mux_starved(&active->s.mux))
+        wait_window += since;
+}
+
+void link_waits(uint64_t *link_ms, uint64_t *window_ms)
+{
+    *link_ms = wait_link;
+    *window_ms = wait_window;
+}
+
+void link_status(char *out, size_t len)
+{
+    int space = 0;
+
+    if (!active) {
+        snprintf(out, len, "no phone");
+        return;
+    }
+    /* the free part of the socket's buffer */
+    if (ioctl(active->ev.fd, TIOCOUTQ, &space) < 0)
+        space = 0;
+    /* with room in the buffer, what it waits for are the phone's credits */
+    snprintf(out, len, "LE %s, queue free %d, %s",
+             active->blocked ? space > TX_BUF ? "waits for credits" : "waits for the controller" : "free", space,
+             mux_starved(&active->s.mux) ? "no window" : "window open");
+}
+
+void link_measure(void)
+{
+    if (active && active->public)
+        hci_measure(active->peer);
+}
+
 void link_flush(void)
 {
+    account();
     for (int i = 0; i < CONNS; i++) {
         struct conn *c = &conns[i];
 
@@ -284,7 +332,7 @@ static void on_accept(void *arg, uint32_t events)
         memcpy(c->local, me.bdaddr, 6);
         memcpy(c->peer, you.bdaddr, 6);
     }
-    session_init(&c->s, mtu, fast_mode == FM_OFF ? 0 : MUX_FEATURE_FAST, &ops, on_control, c);
+    session_init(&c->s, mtu, fast_mode == FM_OFF ? 0 : MUX_FEATURE_FAST | MUX_FEATURE_ACKS, &ops, on_control, c);
     timer_set(&c->timer, HELLO_MS);
     ev_set(&c->ev, EPOLLIN);
 }

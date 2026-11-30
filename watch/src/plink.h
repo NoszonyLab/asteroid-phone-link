@@ -14,13 +14,18 @@ struct config {
     uint32_t uid_first, uid_last;
     uint16_t psm;
     bool phy_2m;
+    int le_credits; /* of the kernel, for the status only */
     const char *bluez_dir;
     /* the faster path, see fast.h */
     uint8_t fast_uuid[16];
     uint32_t fast_bytes;   /* of one transfer, before it is asked for */
     int fast_queue_ms;     /* or a transfer that lasts as long as this */
     int fast_quiet_ms;     /* closed after */
-    int fast_timeout_ms;   /* to get it */
+    int fast_timeout_ms;   /* for one attempt to reach the phone */
+    int fast_attempts;     /* in a row */
+    int fast_total_ms;     /* for all of them */
+    int fast_stall_ms;     /* without a confirmation, given up */
+    uint32_t fast_min_rate; /* kB/s of a transfer, below that LE is as good */
     int fast_rest_ms, fast_rest_max_ms; /* after a failure, doubled each time */
     bool no_page_scan;
     const char *unix_path, *fast_path; /* tests */
@@ -37,6 +42,12 @@ uint16_t link_psm(void);    /* 0 when nothing listens */
 void link_flush(void);
 uint64_t link_rx(void), link_tx(void);
 void link_bytes(uint64_t *le, uint64_t *fast);
+/* Time in which something waited for the LE link, or for the phone's window */
+void link_waits(uint64_t *link_ms, uint64_t *window_ms);
+/* One line: why LE does not go faster */
+void link_status(char *out, size_t len);
+/* A moment later: how strong the signal is */
+void link_measure(void);
 void link_describe(char *out, size_t len);
 uint32_t link_sessions(void), link_refused(void);
 
@@ -50,7 +61,8 @@ extern const struct mux_ops flow_ops;
 
 /* speed.c */
 enum speed_on { ON_ANY, ON_LE, ON_CLASSIC };
-typedef void speed_done(void *arg, const char *error, uint64_t bytes, uint64_t ms, uint64_t first_ms, int64_t ua);
+typedef void speed_done(void *arg, const char *error, uint64_t bytes, uint64_t ms, uint64_t first_ms, int64_t ua,
+                        const char *note);
 int speed_start(uint8_t kind, uint32_t bytes, enum speed_on on, speed_done *done, void *arg);
 typedef void ping_done(void *arg, unsigned got, unsigned lost, uint64_t min_us, uint64_t avg_us, uint64_t max_us);
 int speed_ping(unsigned count, unsigned gap_ms, ping_done *done, void *arg);

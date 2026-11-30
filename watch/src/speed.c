@@ -14,6 +14,7 @@
 
 #define TEST_MS 180000
 #define SAMPLE_MS 500
+#define LINE_MS 1000
 #define TEST_MAX (16u << 20)
 
 static struct mux_stream *mine, *theirs;
@@ -31,7 +32,11 @@ static uint32_t their_left;
 
 static void on_deadline(void *arg);
 static void on_sample(void *arg);
-static struct timer deadline = { .cb = on_deadline }, sampler = { .cb = on_sample };
+static void on_line(void *arg);
+static struct timer deadline = { .cb = on_deadline }, sampler = { .cb = on_sample }, liner = { .cb = on_line };
+static uint64_t line_le, line_fast, start_le, start_fast;
+static bool on_classic;
+static char note[200];
 
 static bool current_now(int64_t *ua)
 {
@@ -63,6 +68,8 @@ static void on_sample(void *arg)
     (void)arg;
     if (!mine)
         return;
+    link_measure();
+    hci_hurry();
     if (current_now(&ua)) {
         ua_sum += ua;
         ua_count++;
@@ -70,9 +77,46 @@ static void on_sample(void *arg)
     timer_set(&sampler, SAMPLE_MS);
 }
 
+/* Every second why it goes no faster */
+static void on_line(void *arg)
+{
+    uint64_t le, fast;
+    unsigned sent_le, sent_classic;
+    char text[260], status[160], path[200];
+
+    (void)arg;
+    if (!mine)
+        return;
+    link_bytes(&le, &fast);
+    hci_counted(&sent_le, &sent_classic);
+    link_describe(text, sizeof(text));
+    link_status(status, sizeof(status));
+    fast_describe(path, sizeof(path));
+    fprintf(stderr, "speed: %.1f s, LE %.1f kB/s, classic %.1f kB/s; packets sent %u, %u; %s; %s; %s\n",
+            (now_ms() - start) / 1000.0, (le - line_le) / 1000.0, (fast - line_fast) / 1000.0, sent_le, sent_classic,
+            status, path, text);
+    line_le = le;
+    line_fast = fast;
+    timer_set(&liner, LINE_MS);
+}
+
 static void finish(const char *error)
 {
     speed_done *cb = done_cb;
+    uint64_t le, fast;
+
+    link_bytes(&le, &fast);
+    *note = 0;
+    if (mine && !on_classic && le > start_le + (fast - start_fast) && !hci_hurried() && hci_followed())
+        snprintf(note, sizeof(note), "the phone did not grant a short interval without latency");
+    if (done_cb) {
+        char text[260];
+
+        link_describe(text, sizeof(text));
+        fprintf(stderr, "speed: end, %s%s%s\n", text, *note ? "; " : "", note);
+    }
+    hci_count(false);
+    timer_stop(&liner);
 
     timer_stop(&deadline);
     timer_stop(&sampler);
@@ -80,7 +124,7 @@ static void finish(const char *error)
     done_cb = NULL;
     fast_release();
     if (cb)
-        cb(done_arg, error, got, now_ms() - start, first ? first - start : 0, ua_count ? ua_sum / ua_count : 0);
+        cb(done_arg, error, got, now_ms() - start, first ? first - start : 0, ua_count ? ua_sum / ua_count : 0, note);
 }
 
 static void on_deadline(void *arg)
@@ -108,6 +152,17 @@ static void begin(void *arg, bool ok)
         return;
     }
     hci_hurry();
+    hci_count(true);
+    link_bytes(&start_le, &start_fast);
+    line_le = start_le;
+    line_fast = start_fast;
+    {
+        char text[260];
+
+        link_describe(text, sizeof(text));
+        fprintf(stderr, "speed: begin, %s\n", text);
+    }
+    timer_set(&liner, LINE_MS);
     timer_set(&deadline, TEST_MS);
     timer_set(&sampler, SAMPLE_MS);
 }
@@ -119,6 +174,7 @@ int speed_start(uint8_t kind, uint32_t bytes, enum speed_on on, speed_done *done
     if (done_cb || !bytes || bytes > TEST_MAX || !m)
         return -1;
     want_kind = kind;
+    on_classic = on == ON_CLASSIC;
     want_bytes = bytes;
     done_cb = done;
     done_arg = arg;
@@ -246,7 +302,6 @@ static void ping_tick(void *arg)
     }
     ping_out = true;
     wake_touch();
-    hci_hurry();
     timer_set(&ping_timer, PING_WAIT_MS);
 }
 

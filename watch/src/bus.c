@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "fast.h"
+#include "hci.h"
 #include "plink.h"
 
 #define PATH "/org/asteroidos/PhoneLink"
@@ -33,9 +34,18 @@ static int prop_state(sd_bus *b, const char *path, const char *iface, const char
     if (!strcmp(prop, "Psm"))
         return sd_bus_message_append(reply, "q", link_psm());
     if (!strcmp(prop, "Link")) {
-        char text[200];
+        char text[400];
+        size_t n;
 
+        link_measure();
         link_describe(text, sizeof(text));
+        n = strlen(text);
+        if (n && link_mux()) {
+            char classic[80];
+
+            hci_classic_describe(classic, sizeof(classic));
+            snprintf(text + n, sizeof(text) - n, "%s%s", *classic ? "; " : "", classic);
+        }
         return sd_bus_message_append(reply, "s", text);
     }
     if (!strcmp(prop, "Fast"))
@@ -44,6 +54,12 @@ static int prop_state(sd_bus *b, const char *path, const char *iface, const char
         return sd_bus_message_append(reply, "s", fast_reason());
     if (!strcmp(prop, "FastMode"))
         return sd_bus_message_append(reply, "s", fast_mode_name(fast_mode));
+    if (!strcmp(prop, "LinkWaitMs") || !strcmp(prop, "WindowWaitMs")) {
+        uint64_t link, window;
+
+        link_waits(&link, &window);
+        return sd_bus_message_append(reply, "t", *prop == 'L' ? link : window);
+    }
     if (!strcmp(prop, "LeBytes") || !strcmp(prop, "FastBytes")) {
         uint64_t le, fast;
 
@@ -200,12 +216,13 @@ void bus_power_saving(void (*cb)(bool saving))
     }
 }
 
-static void speed_reply(void *arg, const char *error, uint64_t bytes, uint64_t ms, uint64_t first_ms, int64_t ua)
+static void speed_reply(void *arg, const char *error, uint64_t bytes, uint64_t ms, uint64_t first_ms, int64_t ua,
+                        const char *note)
 {
     sd_bus_message *m = arg;
 
     if (!error)
-        sd_bus_reply_method_return(m, "tttx", bytes, ms, first_ms, ua);
+        sd_bus_reply_method_return(m, "tttxs", bytes, ms, first_ms, ua, note);
     else
         sd_bus_reply_method_errorf(m, IFACE ".Error.Failed", "%s, after %llu bytes", error,
                                    (unsigned long long)bytes);
@@ -265,6 +282,8 @@ static const sd_bus_vtable vtable[] = {
     SD_BUS_PROPERTY("FastReason", "s", prop_state, 0, 0),
     SD_BUS_PROPERTY("FastMode", "s", prop_state, 0, 0),
     SD_BUS_PROPERTY("LeBytes", "t", prop_state, 0, 0),
+    SD_BUS_PROPERTY("LinkWaitMs", "t", prop_state, 0, 0),
+    SD_BUS_PROPERTY("WindowWaitMs", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("FastBytes", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("RxBytes", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("TxBytes", "t", prop_state, 0, 0),
@@ -279,7 +298,7 @@ static const sd_bus_vtable admin[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("SetMode", "s", "", m_mode, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("SetFast", "s", "", m_fast, SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD("SpeedTest", "sus", "tttx", m_speed, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("SpeedTest", "sus", "tttxs", m_speed, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("Ping", "uu", "uuttt", m_ping, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END,
 };

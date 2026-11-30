@@ -12,6 +12,7 @@
 #define MUX_WINDOW 16384u
 #define MUX_WINDOW_FAST 65536u /* while the faster transport is in use; and the ring */
 #define MUX_FEATURE_FAST 1
+#define MUX_FEATURE_ACKS 2 /* confirms the last records of the fast path as well, soon */
 #define MUX_DATA 1024
 #define MUX_DGRAM 1472
 #define MUX_HDR 5
@@ -20,6 +21,7 @@
 enum mux_type {
     FR_HELLO = 1, FR_OPEN, FR_OPEN_OK, FR_OPEN_FAIL, FR_DATA, FR_WINDOW, FR_FIN, FR_RESET,
     FR_DGRAM, FR_DNS, FR_DNS_REPLY, FR_POLICY, FR_PING, FR_PONG, FR_CLOSE,
+    FR_PAD = 0x80,
 };
 
 enum mux_kind { KIND_TCP = 1, KIND_UDP, KIND_SOURCE, KIND_SINK };
@@ -92,6 +94,8 @@ void mux_shutdown(struct mux *m, uint8_t code);
 int mux_input(struct mux *m, const uint8_t *p, size_t len);
 size_t mux_fill(struct mux *m, uint8_t *out, size_t max);
 bool mux_pending(const struct mux *m);
+/* Something to send, and the peer has no window for it */
+bool mux_starved(const struct mux *m);
 
 struct mux_stream *mux_open(struct mux *m, uint8_t kind, uint32_t addr, uint16_t port, void *user);
 struct mux_stream *mux_open_test(struct mux *m, uint8_t kind, uint32_t bytes, void *user);
@@ -102,5 +106,7 @@ bool mux_want_read(const struct mux_stream *st);
 bool mux_dgram(struct mux_stream *st, const uint8_t *p, size_t len);
 bool mux_dns(struct mux *m, uint16_t id, const uint8_t *p, size_t len);
 bool mux_ping(struct mux *m, const uint8_t cookie[8]);
+/* Says nothing */
+void mux_pad(struct mux *m, size_t len);
 void mux_close(struct mux *m, uint8_t code);
 #endif

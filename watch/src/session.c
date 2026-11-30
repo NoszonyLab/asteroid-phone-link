@@ -83,6 +83,7 @@ static void acked(struct session *s, uint16_t next)
             s->resend = r->next;
         s->unacked = r->next;
         s->unacked_bytes -= r->len;
+        s->confirmed += r->len;
         free(r);
     }
     if (!s->unacked)
@@ -133,9 +134,13 @@ static void resume(struct session *s, uint16_t next)
     s->fast = FAST_OFF;
 }
 
-static int rx_control(struct session *s, const uint8_t *p, size_t len, uint16_t next)
+static int rx_control(struct session *s, enum path path, const uint8_t *p, size_t len, uint16_t next)
 {
     uint16_t span = s->tx_seq - next;
+
+    /* not before the greeting */
+    if (path == PATH_FAST && s->fast != FAST_ON && (p[0] == CT_ACK || p[0] == CT_RESUME))
+        return fail(s, "no greeting");
 
     if (span > 0x4000)
         return fail(s, "bad confirmation");
@@ -163,6 +168,14 @@ static int deliver(struct session *s, const uint8_t *p, size_t len)
     if (mux_input(&s->mux, p, len) < 0)
         return fail(s, s->mux.error);
     return 0;
+}
+
+void session_fast_ack(struct session *s)
+{
+    if (!s->rx_unacked || s->fast != FAST_ON)
+        return;
+    s->rx_unacked = 0;
+    session_control(s, PATH_FAST, CT_ACK, NULL, 0);
 }
 
 static int rx_record(struct session *s, enum path path, const uint8_t *p, size_t len, uint16_t seq)
@@ -214,10 +227,8 @@ static int rx_record(struct session *s, enum path path, const uint8_t *p, size_t
         if (err < 0)
             return -1;
     }
-    if (s->rx_unacked >= FAST_ACK && s->fast == FAST_ON) {
-        s->rx_unacked = 0;
-        session_control(s, PATH_FAST, CT_ACK, NULL, 0);
-    }
+    if (s->rx_unacked >= FAST_ACK)
+        session_fast_ack(s);
     return 0;
 }
 
@@ -254,7 +265,7 @@ int session_input(struct session *s, enum path path, const uint8_t *p, size_t le
 
             *have = 0;
             if (size & REC_CONTROL)
-                err = rx_control(s, in + REC_HDR, want - REC_HDR, seq);
+                err = rx_control(s, path, in + REC_HDR, want - REC_HDR, seq);
             else
                 err = rx_record(s, path, in + REC_HDR, want - REC_HDR, seq);
             if (err < 0)

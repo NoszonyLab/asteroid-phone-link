@@ -28,11 +28,16 @@ struct config cfg = {
     .uid_last = 1000,
     .psm = 0xd7,
     .phy_2m = true,
+    .le_credits = 10,
     .bluez_dir = "/var/lib/bluetooth",
     .fast_bytes = 96 * 1024,
     .fast_queue_ms = 3000,
     .fast_quiet_ms = 8000,
     .fast_timeout_ms = 10000,
+    .fast_attempts = 4,
+    .fast_total_ms = 45000,
+    .fast_stall_ms = 3000,
+    .fast_min_rate = 25,
     .fast_rest_ms = 60000,
     .fast_rest_max_ms = 30 * 60000,
     .no_page_scan = true,
@@ -119,7 +124,8 @@ static int fast_option(const char *arg)
 {
     const struct { const char *name; int *to; } times[] = {
         { "queue", &cfg.fast_queue_ms }, { "quiet", &cfg.fast_quiet_ms }, { "timeout", &cfg.fast_timeout_ms },
-        { "rest", &cfg.fast_rest_ms }, { "restmax", &cfg.fast_rest_max_ms },
+        { "rest", &cfg.fast_rest_ms }, { "restmax", &cfg.fast_rest_max_ms }, { "attempts", &cfg.fast_attempts }, { "credits", &cfg.le_credits },
+        { "total", &cfg.fast_total_ms }, { "stall", &cfg.fast_stall_ms },
     };
     const char *v = strchr(arg, '=');
     size_t n;
@@ -132,6 +138,10 @@ static int fast_option(const char *arg)
     if (n == 5 && !strncmp(arg, "bytes", n)) {
         cfg.fast_bytes = strtoul(v, NULL, 10);
         return cfg.fast_bytes ? 0 : -1;
+    }
+    if (n == 4 && !strncmp(arg, "rate", n)) {
+        cfg.fast_min_rate = strtoul(v, NULL, 10);
+        return 0;
     }
     if (n == 4 && !strncmp(arg, "mode", n)) {
         fast_mode = strcmp(v, "off") ? FM_AUTO : FM_OFF;
@@ -149,7 +159,8 @@ static int usage(void)
           "                   [-w wake lock file] [-1] [-P] [-f name=value]...\n"
           "  -1  no 2M PHY\n"
           "  -P  leave page scan for the phone as it is\n"
-          "  -f  fast path: bytes, queue, quiet, timeout, rest, restmax (ms), uuid, mode\n", stderr);
+          "  -f  fast path: bytes, queue, quiet, timeout, total, stall, rest, restmax (ms), attempts,\n"
+          "      rate (kB/s), uuid, mode; credits: those of the kernel's LE channels, for the status\n", stderr);
     return 2;
 }
 

@@ -230,6 +230,16 @@ bool mux_ping(struct mux *m, const uint8_t cookie[8])
     return m->online && ctl_put(m, FR_PING, 0, cookie, 8, true);
 }
 
+void mux_pad(struct mux *m, size_t len)
+{
+    static const uint8_t nothing[MUX_DATA];
+
+    for (size_t n; len; len -= n) {
+        n = len < sizeof(nothing) ? len : sizeof(nothing);
+        ctl_put(m, FR_PAD, 0, nothing, n, true);
+    }
+}
+
 void mux_close(struct mux *m, uint8_t code)
 {
     ctl_put(m, FR_CLOSE, 0, &code, 1, false);
@@ -459,6 +469,17 @@ bool mux_pending(const struct mux *m)
     for (int i = 0; i < MUX_STREAMS; i++)
         if (window_due(&m->st[i]) || data_due(&m->st[i]))
             return true;
+    return false;
+}
+
+bool mux_starved(const struct mux *m)
+{
+    for (int i = 0; i < MUX_STREAMS; i++) {
+        const struct mux_stream *st = &m->st[i];
+
+        if (st->used && !st->opening && st->tx_ready && !st->tx_fin && !st->tx_window)
+            return true;
+    }
     return false;
 }
 
