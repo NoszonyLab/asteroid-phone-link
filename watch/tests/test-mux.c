@@ -120,7 +120,7 @@ static void fresh(void)
     mux_shutdown(&m, MC_LINK);
     memset(ends, 0, sizeof(ends));
     stall = die_on_write = false;
-    mux_init(&m, 1408, &ops, NULL);
+    mux_init(&m, 1408, 0, &ops, NULL);
     out.len = 0;
     peer_hello(&out, 65536, 64);
     CHECK(mux_input(&m, out.buf, out.len) == 0);
@@ -263,18 +263,18 @@ static void violations(void)
 {
     uint8_t big[2000] = { 0 }, zero8[8] = { 9 }, code = MC_REFUSED;
 
-    mux_init(&m, 1408, &ops, NULL);
+    mux_init(&m, 1408, 0, &ops, NULL);
     CHECK(!mux_open(&m, KIND_TCP, 1, 2, &ends[0])); /* not before the peer's hello */
     out.len = 0;
     peer_frame(&out, FR_PING, 0, zero8, 8);
     dies("no hello");
 
-    mux_init(&m, 1408, &ops, NULL);
+    mux_init(&m, 1408, 0, &ops, NULL);
     out.len = 0;
     peer_frame(&out, FR_HELLO, 0, "\2\0\1\0\0\0\1", 7);
     dies("other version");
 
-    mux_init(&m, 1408, &ops, NULL);
+    mux_init(&m, 1408, 0, &ops, NULL);
     out.len = 0;
     peer_hello(&out, 0, 4);
     dies("bad hello");
@@ -347,7 +347,7 @@ static void violations(void)
         uint8_t buf[100];
         size_t n = mux_fill(&m, buf, sizeof(buf));
 
-        CHECK(n == 12 + 6 && buf[12] == FR_OPEN_FAIL && buf[17] == MC_POLICY);
+        CHECK(n == 13 + 6 && buf[13] == FR_OPEN_FAIL && buf[18] == MC_POLICY);
     }
 
     /* a flood that nobody reads ends the session, memory is bounded */
@@ -410,7 +410,7 @@ static void endings(void)
     CHECK(!mux_open(&m, KIND_UDP, 1, 2, &ends[0]));
     for (int i = 0; i < MUX_STREAMS; i++)
         m.st[i].used = false;
-    mux_init(&m, 1408, &ops, NULL);
+    mux_init(&m, 1408, 0, &ops, NULL);
     out.len = 0;
     peer_hello(&out, 65536, 2);
     CHECK(mux_input(&m, out.buf, out.len) == 0);
@@ -420,7 +420,7 @@ static void endings(void)
     /* ids come round without meeting a live stream */
     mux_shutdown(&m, MC_LINK);
     memset(ends, 0, sizeof(ends));
-    mux_init(&m, 1408, &ops, NULL);
+    mux_init(&m, 1408, 0, &ops, NULL);
     out.len = 0;
     peer_hello(&out, 65536, 64);
     CHECK(mux_input(&m, out.buf, out.len) == 0);
@@ -466,7 +466,7 @@ static void others(void)
     CHECK(!mux_dns(&m, 1, buf, 600) && mux_dns(&m, 2, buf, 595));
     n = mux_fill(&m, buf, 600);
     n += mux_fill(&m, buf, 600);
-    CHECK(n == 12 + 600 && !m.ctl_len);
+    CHECK(n == 13 + 600 && !m.ctl_len);
 }
 
 int main(int argc, char **argv)

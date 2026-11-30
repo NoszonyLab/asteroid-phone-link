@@ -40,17 +40,19 @@ static bool ctl_put(struct mux *m, uint8_t type, uint16_t id, const void *p, siz
     return true;
 }
 
-void mux_init(struct mux *m, size_t max, const struct mux_ops *ops, void *ctx)
+void mux_init(struct mux *m, size_t max, uint8_t features, const struct mux_ops *ops, void *ctx)
 {
-    uint8_t hello[7] = { MUX_VERSION };
+    uint8_t hello[8] = { MUX_VERSION };
 
     memset(m, 0, sizeof(*m));
     m->ops = ops;
     m->ctx = ctx;
     m->max = max;
     m->next_id = 1;
+    m->window = MUX_WINDOW;
     put32(hello + 1, MUX_WINDOW);
     put16(hello + 5, MUX_STREAMS);
+    hello[7] = features;
     ctl_put(m, FR_HELLO, 0, hello, sizeof(hello), false);
 }
 
@@ -191,14 +193,13 @@ static bool consumed(struct mux_stream *st, ssize_t n)
         stream_closed(st, MC_ABORT);
         return false;
     }
-    st->consumed += n;
     return true;
 }
 
 void mux_writable(struct mux_stream *st)
 {
     while (st->len) {
-        uint32_t n = MUX_WINDOW - st->head;
+        uint32_t n = MUX_WINDOW_FAST - st->head;
         ssize_t w;
 
         if (n > st->len)
@@ -208,7 +209,7 @@ void mux_writable(struct mux_stream *st)
             return;
         if (!w)
             return;
-        st->head = (st->head + w) % MUX_WINDOW;
+        st->head = (st->head + w) % MUX_WINDOW_FAST;
         st->len -= w;
     }
     stream_done(st);
@@ -252,6 +253,7 @@ static int rx_data(struct mux *m, struct mux_stream *st, const uint8_t *p, size_
         return fail(m, "window exceeded");
     st->rx_window -= len;
     m->rx_bytes += len;
+    st->moved += len;
     if (!st->len) {
         ssize_t w = m->ops->write(m->ctx, st, p, len);
 
@@ -259,12 +261,12 @@ static int rx_data(struct mux *m, struct mux_stream *st, const uint8_t *p, size_
             return 0;
         done = w;
     }
-    if (done < len && !st->ring && !(st->ring = malloc(MUX_WINDOW))) {
+    if (done < len && !st->ring && !(st->ring = malloc(MUX_WINDOW_FAST))) {
         consumed(st, -1);
         return 0;
     }
     while (done < len) {
-        uint32_t at = (st->head + st->len) % MUX_WINDOW, n = MUX_WINDOW - at;
+        uint32_t at = (st->head + st->len) % MUX_WINDOW_FAST, n = MUX_WINDOW_FAST - at;
 
         if (n > len - done)
             n = len - done;
@@ -313,6 +315,7 @@ static int rx_frame(struct mux *m, uint8_t type, uint16_t id, const uint8_t *p, 
             return fail(m, "other version");
         m->peer_window = get32(p + 1);
         m->peer_streams = get16(p + 5);
+        m->peer_features = len > 7 ? p[7] : 0;
         if (!m->peer_window || m->peer_window > 1u << 24 || !m->peer_streams)
             return fail(m, "bad hello");
         m->online = true;
@@ -434,9 +437,14 @@ int mux_input(struct mux *m, const uint8_t *p, size_t len)
     return 0;
 }
 
-static bool window_due(const struct mux_stream *st)
+/* What can be granted: the window without what is under way or waits here */
+static uint32_t window_due(const struct mux_stream *st)
 {
-    return st->used && !st->rx_fin && st->consumed >= MUX_WINDOW / 2;
+    uint32_t target = st->used ? st->mux->window : 0, n = st->rx_window + st->len;
+
+    if (!st->used || st->opening || st->rx_fin || st->kind == KIND_UDP || n >= target || target - n < target / 2)
+        return 0;
+    return target - n;
 }
 
 static bool data_due(const struct mux_stream *st)
@@ -472,6 +480,7 @@ static size_t fill_stream(struct mux *m, struct mux_stream *st, uint8_t *out, si
     }
     if (r > 0) {
         st->tx_window -= r;
+        st->moved += r;
         m->tx_bytes += r;
         return frame_head(out, FR_DATA, id, r) + r;
     }
@@ -501,16 +510,16 @@ size_t mux_fill(struct mux *m, uint8_t *out, size_t max)
     }
     for (int i = 0; i < MUX_STREAMS; i++) {
         struct mux_stream *st = &m->st[i];
+        uint32_t n = window_due(st);
 
-        if (!window_due(st))
+        if (!n)
             continue;
         if (at + MUX_HDR + 4 > max)
             return at;
         at += frame_head(out + at, FR_WINDOW, st->id, 4);
-        put32(out + at, st->consumed);
+        put32(out + at, n);
         at += 4;
-        st->rx_window += st->consumed;
-        st->consumed = 0;
+        st->rx_window += n;
     }
     for (int idle = 0; idle < MUX_STREAMS; m->rr = (m->rr + 1) % MUX_STREAMS) {
         struct mux_stream *st = &m->st[m->rr];

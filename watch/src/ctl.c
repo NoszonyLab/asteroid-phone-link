@@ -42,19 +42,20 @@ static int call(sd_bus_message **reply, const char *method, uint64_t timeout, co
 
 static int status(void)
 {
-    static const char *const s[] = { "State", "Mode" };
+    static const char *const s[] = { "State", "Mode", "Link", "Fast", "FastReason", "FastMode" };
     static const char *const b[] = { "Online", "Metered" };
-    static const char *const t[] = { "RxBytes", "TxBytes" };
+    static const char *const t[] = { "RxBytes", "TxBytes", "LeBytes", "FastBytes" };
     static const char *const u[] = { "Sessions", "Refused" };
     sd_bus_error e = SD_BUS_ERROR_NULL;
     int r;
 
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 6; i++) {
         char *v = NULL;
 
         if ((r = sd_bus_get_property_string(bus, NAME, PATH, IFACE, s[i], &e, &v)) < 0)
             return die(&e, r);
-        printf("%s: %s\n", s[i], v);
+        if (*v)
+            printf("%s: %s\n", s[i], v);
         free(v);
     }
     for (int i = 0; i < 2; i++) {
@@ -71,7 +72,7 @@ static int status(void)
             return die(&e, r);
         printf("Psm: 0x%02x\n", v);
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 4; i++) {
         uint64_t v;
 
         if ((r = sd_bus_get_property_trivial(bus, NAME, PATH, IFACE, t[i], &e, 't', &v)) < 0)
@@ -88,13 +89,13 @@ static int status(void)
     return 0;
 }
 
-static int speed(const char *dir, const char *kb)
+static int speed(const char *dir, const char *kb, const char *on)
 {
     uint64_t bytes, ms, first;
     int64_t ua;
     sd_bus_message *m = NULL;
 
-    if (call(&m, "SpeedTest", 200 * 1000000ULL, "su", dir, (uint32_t)(kb ? strtoul(kb, NULL, 10) : 256) * 1000) < 0 ||
+    if (call(&m, "SpeedTest", 220 * 1000000ULL, "sus", dir, (uint32_t)(kb ? strtoul(kb, NULL, 10) : 256) * 1000, on) < 0 ||
         sd_bus_message_read(m, "tttx", &bytes, &ms, &first, &ua) < 0)
         return 1;
     printf("%s: %" PRIu64 " bytes in %" PRIu64 " ms, %.1f kB/s", dir, bytes, ms, ms ? (double)bytes / ms : 0);
@@ -133,10 +134,13 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "mode") && a)
         return call(&m, "SetMode", 0, "s", a) < 0;
     if (!strcmp(cmd, "speed") && a && (!strcmp(a, "down") || !strcmp(a, "up")))
-        return speed(a, b);
+        return speed(a, b, argc > 4 ? argv[4] : "any");
+    if (!strcmp(cmd, "fast") && a)
+        return call(&m, "SetFast", 0, "s", a) < 0;
     if (!strcmp(cmd, "ping"))
         return ping(a, b);
     fputs("usage: phone-linkctl [status | mode off|request|auto |\n"
-          "                      speed down|up [kB] | ping [count [gap ms]]]\n", stderr);
+          "                      fast off|auto | speed down|up [kB [any|le|classic]] |\n"
+          "                      ping [count [gap ms]]]\n", stderr);
     return 2;
 }

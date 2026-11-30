@@ -5,6 +5,7 @@
 #include <systemd/sd-bus.h>
 #include <time.h>
 
+#include "fast.h"
 #include "plink.h"
 
 #define PATH "/org/asteroidos/PhoneLink"
@@ -31,6 +32,24 @@ static int prop_state(sd_bus *b, const char *path, const char *iface, const char
         return sd_bus_message_append(reply, "b", phone_metered);
     if (!strcmp(prop, "Psm"))
         return sd_bus_message_append(reply, "q", link_psm());
+    if (!strcmp(prop, "Link")) {
+        char text[200];
+
+        link_describe(text, sizeof(text));
+        return sd_bus_message_append(reply, "s", text);
+    }
+    if (!strcmp(prop, "Fast"))
+        return sd_bus_message_append(reply, "s", fast_state());
+    if (!strcmp(prop, "FastReason"))
+        return sd_bus_message_append(reply, "s", fast_reason());
+    if (!strcmp(prop, "FastMode"))
+        return sd_bus_message_append(reply, "s", fast_mode_name(fast_mode));
+    if (!strcmp(prop, "LeBytes") || !strcmp(prop, "FastBytes")) {
+        uint64_t le, fast;
+
+        link_bytes(&le, &fast);
+        return sd_bus_message_append(reply, "t", *prop == 'L' ? le : fast);
+    }
     if (!strcmp(prop, "RxBytes"))
         return sd_bus_message_append(reply, "t", link_rx());
     if (!strcmp(prop, "TxBytes"))
@@ -135,27 +154,76 @@ static int m_mode(sd_bus_message *m, void *data, sd_bus_error *err)
     return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "off, request or auto");
 }
 
-static void speed_reply(void *arg, bool ok, uint64_t bytes, uint64_t ms, uint64_t first_ms, int64_t ua)
+static int m_fast(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+    const char *s;
+    int r = sd_bus_message_read(m, "s", &s);
+
+    (void)data;
+    if (r < 0)
+        return r;
+    for (enum fast_mode i = FM_OFF; i <= FM_AUTO; i++)
+        if (!strcmp(s, fast_mode_name(i))) {
+            fast_set_mode(i);
+            return sd_bus_reply_method_return(m, "");
+        }
+    return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "off or auto");
+}
+
+static void (*saving_cb)(bool saving);
+
+static int on_saving(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+    void (*cb)(bool) = saving_cb;
+    int saving = 0;
+
+    (void)data, (void)err;
+    if (sd_bus_message_is_method_error(m, NULL) || sd_bus_message_read(m, "b", &saving) < 0)
+        saving = 0;
+    saving_cb = NULL;
+    if (cb)
+        cb(saving);
+    return 0;
+}
+
+void bus_power_saving(void (*cb)(bool saving))
+{
+    if (saving_cb) {
+        saving_cb = cb;
+        return;
+    }
+    saving_cb = cb;
+    if (!bus || sd_bus_call_method_async(bus, NULL, "com.nokia.mce", "/com/nokia/mce/request",
+                                         "com.nokia.mce.request", "get_psm_state", on_saving, NULL, "") < 0) {
+        saving_cb = NULL;
+        cb(false);
+    }
+}
+
+static void speed_reply(void *arg, const char *error, uint64_t bytes, uint64_t ms, uint64_t first_ms, int64_t ua)
 {
     sd_bus_message *m = arg;
 
-    if (ok)
+    if (!error)
         sd_bus_reply_method_return(m, "tttx", bytes, ms, first_ms, ua);
     else
-        sd_bus_reply_method_errorf(m, IFACE ".Error.Failed", "stopped after %llu bytes", (unsigned long long)bytes);
+        sd_bus_reply_method_errorf(m, IFACE ".Error.Failed", "%s, after %llu bytes", error,
+                                   (unsigned long long)bytes);
     sd_bus_message_unref(m);
 }
 
 static int m_speed(sd_bus_message *m, void *data, sd_bus_error *err)
 {
-    const char *dir;
+    const char *dir, *on;
     uint32_t bytes;
-    int r = sd_bus_message_read(m, "su", &dir, &bytes);
+    int r = sd_bus_message_read(m, "sus", &dir, &bytes, &on);
 
     (void)data;
     if (r < 0)
         return r;
-    if (speed_start(!strcmp(dir, "up") ? KIND_SINK : KIND_SOURCE, bytes, speed_reply, sd_bus_message_ref(m)) < 0) {
+    if (speed_start(!strcmp(dir, "up") ? KIND_SINK : KIND_SOURCE, bytes,
+                    !strcmp(on, "le") ? ON_LE : !strcmp(on, "classic") ? ON_CLASSIC : ON_ANY, speed_reply,
+                    sd_bus_message_ref(m)) < 0) {
         sd_bus_message_unref(m);
         return sd_bus_error_set(err, IFACE ".Error.Failed", "no phone, or a test is running");
     }
@@ -192,6 +260,12 @@ static const sd_bus_vtable vtable[] = {
     SD_BUS_PROPERTY("Metered", "b", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_PROPERTY("Mode", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
     SD_BUS_PROPERTY("Psm", "q", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+    SD_BUS_PROPERTY("Link", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+    SD_BUS_PROPERTY("Fast", "s", prop_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+    SD_BUS_PROPERTY("FastReason", "s", prop_state, 0, 0),
+    SD_BUS_PROPERTY("FastMode", "s", prop_state, 0, 0),
+    SD_BUS_PROPERTY("LeBytes", "t", prop_state, 0, 0),
+    SD_BUS_PROPERTY("FastBytes", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("RxBytes", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("TxBytes", "t", prop_state, 0, 0),
     SD_BUS_PROPERTY("Sessions", "u", prop_state, 0, 0),
@@ -204,7 +278,8 @@ static const sd_bus_vtable vtable[] = {
 static const sd_bus_vtable admin[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("SetMode", "s", "", m_mode, SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD("SpeedTest", "su", "tttx", m_speed, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("SetFast", "s", "", m_fast, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("SpeedTest", "sus", "tttx", m_speed, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("Ping", "uu", "uuttt", m_ping, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END,
 };
@@ -212,7 +287,7 @@ static const sd_bus_vtable admin[] = {
 void bus_changed(void)
 {
     if (bus)
-        sd_bus_emit_properties_changed(bus, PATH, IFACE, "State", "Online", "Metered", "Mode", "Psm", NULL);
+        sd_bus_emit_properties_changed(bus, PATH, IFACE, "State", "Online", "Metered", "Mode", "Psm", "Link", "Fast", NULL);
 }
 
 void bus_process(void)

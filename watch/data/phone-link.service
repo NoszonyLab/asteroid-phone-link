@@ -10,8 +10,9 @@ Restart=on-failure
 RestartSec=5
 StateDirectory=phone-link
 StateDirectoryMode=0700
-# the interface and its routes, the listening socket's buffer, timed wake locks
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_BLOCK_SUSPEND
+# the interface and its routes, the listening socket's buffer, timed wake locks;
+# the parameters of the LE connection
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BLOCK_SUSPEND CAP_NET_RAW
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw

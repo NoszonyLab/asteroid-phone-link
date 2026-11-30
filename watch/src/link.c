@@ -6,6 +6,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "fast.h"
+#include "hci.h"
 #include "plink.h"
 #include "session.h"
 #include "wake.h"
@@ -46,7 +48,8 @@ struct conn {
     struct ev ev;
     struct timer timer;
     size_t mtu;
-    bool blocked;
+    bool blocked, public;
+    uint8_t local[6], peer[6];
     struct session s;
 };
 
@@ -55,7 +58,7 @@ static struct conn *active;
 static struct ev listener = { .fd = -1 };
 static unsigned failures;
 static uint32_t sessions, refused;
-static uint64_t old_rx, old_tx;
+static uint64_t old_rx, old_tx, old_path[PATHS];
 
 static void on_conn(void *arg, uint32_t events);
 static void listen_again(void *arg);
@@ -68,6 +71,25 @@ struct mux *link_mux(void)
 
 uint64_t link_rx(void) { return old_rx + (active ? active->s.mux.rx_bytes : 0); }
 uint64_t link_tx(void) { return old_tx + (active ? active->s.mux.tx_bytes : 0); }
+void link_bytes(uint64_t *le, uint64_t *fast)
+{
+    *le = old_path[PATH_LE] + (active ? active->s.bytes[PATH_LE] : 0);
+    *fast = old_path[PATH_FAST] + (active ? active->s.bytes[PATH_FAST] : 0);
+}
+
+void link_describe(char *out, size_t len)
+{
+    size_t n;
+
+    if (!active) {
+        snprintf(out, len, "%s", "");
+        return;
+    }
+    hci_describe(out, len);
+    n = strlen(out);
+    snprintf(out + n, len - n, "%sMTU %zu", n ? ", " : "", active->mtu);
+}
+
 uint32_t link_sessions(void) { return sessions; }
 uint32_t link_refused(void) { return refused; }
 
@@ -81,7 +103,11 @@ static void conn_close(struct conn *c, const char *why)
     if (was) {
         old_rx += c->s.mux.rx_bytes;
         old_tx += c->s.mux.tx_bytes;
+        old_path[PATH_LE] += c->s.bytes[PATH_LE];
+        old_path[PATH_FAST] += c->s.bytes[PATH_FAST];
         active = NULL;
+        fast_session(NULL, NULL, NULL, false);
+        hci_follow(-1, NULL);
     }
     session_end(&c->s, MC_LINK);
     timer_stop(&c->timer);
@@ -112,7 +138,7 @@ static void conn_send(struct conn *c)
     const uint8_t *p;
     size_t n;
 
-    while ((n = session_output(&c->s, &p))) {
+    while ((n = session_output(&c->s, PATH_LE, &p))) {
         ssize_t w = send(c->ev.fd, p, n < c->mtu ? n : c->mtu, MSG_DONTWAIT | MSG_NOSIGNAL);
 
         if (w < 0 && (errno == EAGAIN || errno == EINTR)) {
@@ -124,13 +150,11 @@ static void conn_send(struct conn *c)
             conn_close(c, "send failed");
             return;
         }
-        session_sent(&c->s, w);
-        if (c == active)
+        session_sent(&c->s, PATH_LE, w);
+        if (c == active) {
             wake_touch();
-    }
-    if (c->s.mux.error) {
-        conn_close(c, c->s.mux.error);
-        return;
+            fast_traffic(w);
+        }
     }
     c->blocked = false;
     ev_set(&c->ev, EPOLLIN);
@@ -138,9 +162,18 @@ static void conn_send(struct conn *c)
 
 void link_flush(void)
 {
-    for (int i = 0; i < CONNS; i++)
-        if (conns[i].ev.fd >= 0 && !conns[i].blocked && (session_pending(&conns[i].s) || conns[i].s.mux.error))
-            conn_send(&conns[i]);
+    for (int i = 0; i < CONNS; i++) {
+        struct conn *c = &conns[i];
+
+        if (c->ev.fd < 0)
+            continue;
+        if (!c->blocked && session_pending(&c->s, PATH_LE))
+            conn_send(c);
+        if (c == active)
+            fast_flush();
+        if (c->ev.fd >= 0 && (c->s.error || c->s.mux.error))
+            conn_close(c, c->s.mux.error ? c->s.mux.error : c->s.error);
+    }
 }
 
 static void on_conn(void *arg, uint32_t events)
@@ -163,9 +196,11 @@ static void on_conn(void *arg, uint32_t events)
         conn_close(c, n ? strerror(errno) : "disconnected");
         return;
     }
-    if (c == active)
+    if (c == active) {
         wake_touch();
-    if (session_input(&c->s, buf, n) < 0) {
+        fast_traffic(n);
+    }
+    if (session_input(&c->s, PATH_LE, buf, n) < 0) {
         conn_close(c, "protocol error");
         return;
     }
@@ -184,8 +219,16 @@ static void on_hello(void *ctx)
     failures = 0;
     sessions++;
     wake_touch();
+    hci_follow(c->ev.fd, c->local);
+    fast_session(&c->s, c->local, c->peer, c->public || cfg.fast_path);
     flow_online();
     state_changed();
+}
+
+static void on_control(void *ctx, enum control type, const uint8_t *p, size_t len)
+{
+    if (ctx == active)
+        fast_control(type, p, len);
 }
 
 static struct mux_ops ops;
@@ -231,7 +274,17 @@ static void on_accept(void *arg, uint32_t events)
     c->ev = (struct ev){ .fd = fd, .cb = on_conn, .arg = c };
     c->timer = (struct timer){ .cb = conn_timeout, .arg = c };
     c->blocked = false;
-    session_init(&c->s, mtu, &ops, c);
+    c->public = false;
+    if (!cfg.unix_path) {
+        struct sockaddr_l2 me = { 0 }, you = { 0 };
+
+        c->public = getsockname(fd, (struct sockaddr *)&me, &(socklen_t){ sizeof(me) }) == 0 &&
+                    getpeername(fd, (struct sockaddr *)&you, &(socklen_t){ sizeof(you) }) == 0 &&
+                    you.type == BDADDR_LE_PUBLIC;
+        memcpy(c->local, me.bdaddr, 6);
+        memcpy(c->peer, you.bdaddr, 6);
+    }
+    session_init(&c->s, mtu, fast_mode == FM_OFF ? 0 : MUX_FEATURE_FAST, &ops, on_control, c);
     timer_set(&c->timer, HELLO_MS);
     ev_set(&c->ev, EPOLLIN);
 }

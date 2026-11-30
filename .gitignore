@@ -4,6 +4,8 @@
 /watch/test-mux
 /watch/test-session
 /watch/test-packet
+/watch/test-sdp
+/watch/fuzz-sdp
 /watch/fuzz-session
 /watch/fuzz-mux
 /watch/fuzz-packet

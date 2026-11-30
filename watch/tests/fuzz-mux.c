@@ -68,7 +68,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t len)
 
     if (len < 4)
         return 0;
-    mux_init(&m, sizeof(out), &ops, NULL);
+    mux_init(&m, sizeof(out), 0, &ops, NULL);
     mux_input(&m, greeting, sizeof(greeting));
     for (int i = 0; i < 1 + d[0] % 3; i++)
         mux_open(&m, i ? KIND_TCP : KIND_UDP, 1, 2, NULL);

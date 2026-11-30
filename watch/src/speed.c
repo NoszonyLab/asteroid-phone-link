@@ -7,6 +7,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "fast.h"
+#include "hci.h"
 #include "plink.h"
 #include "wake.h"
 
@@ -20,6 +22,8 @@ static uint64_t got;
 static int64_t start, first;
 static speed_done *done_cb;
 static void *done_arg;
+static uint8_t want_kind;
+static uint32_t want_bytes;
 static int64_t ua_sum;
 static unsigned ua_count;
 
@@ -66,7 +70,7 @@ static void on_sample(void *arg)
     timer_set(&sampler, SAMPLE_MS);
 }
 
-static void finish(bool ok)
+static void finish(const char *error)
 {
     speed_done *cb = done_cb;
 
@@ -74,8 +78,9 @@ static void finish(bool ok)
     timer_stop(&sampler);
     mine = NULL;
     done_cb = NULL;
+    fast_release();
     if (cb)
-        cb(done_arg, ok, got, now_ms() - start, first ? first - start : 0, ua_count ? ua_sum / ua_count : 0);
+        cb(done_arg, error, got, now_ms() - start, first ? first - start : 0, ua_count ? ua_sum / ua_count : 0);
 }
 
 static void on_deadline(void *arg)
@@ -83,26 +88,47 @@ static void on_deadline(void *arg)
     (void)arg;
     if (mine)
         mux_reset(mine, MC_TIMEOUT);
-    finish(false);
+    finish("too slow");
 }
 
-int speed_start(uint8_t kind, uint32_t bytes, speed_done *done, void *arg)
+static void begin(void *arg, bool ok)
 {
     struct mux *m = link_mux();
 
-    if (mine || !bytes || bytes > TEST_MAX || !m)
-        return -1;
+    (void)arg;
+    start = now_ms();
+    if (!ok) {
+        finish(*fast_reason() ? fast_reason() : "no classic connection");
+        return;
+    }
     /* source: the phone sends */
-    mine = mux_open_test(m, kind, bytes, NULL);
-    if (!mine)
+    mine = m ? mux_open_test(m, want_kind, want_bytes, NULL) : NULL;
+    if (!mine) {
+        finish("no phone");
+        return;
+    }
+    hci_hurry();
+    timer_set(&deadline, TEST_MS);
+    timer_set(&sampler, SAMPLE_MS);
+}
+
+int speed_start(uint8_t kind, uint32_t bytes, enum speed_on on, speed_done *done, void *arg)
+{
+    struct mux *m = link_mux();
+
+    if (done_cb || !bytes || bytes > TEST_MAX || !m)
         return -1;
+    want_kind = kind;
+    want_bytes = bytes;
     done_cb = done;
     done_arg = arg;
     got = first = ua_sum = ua_count = 0;
     left = kind == KIND_SINK ? bytes : 0;
     start = now_ms();
-    timer_set(&deadline, TEST_MS);
-    timer_set(&sampler, SAMPLE_MS);
+    if (on == ON_ANY)
+        begin(NULL, true);
+    else
+        fast_hold(on == ON_CLASSIC, begin, NULL);
     return 0;
 }
 
@@ -126,7 +152,7 @@ void speed_opened(struct mux_stream *st, uint8_t code)
     if (code == MC_OK)
         mux_readable(st); /* source: the FIN at once */
     else
-        finish(false);
+        finish("refused");
 }
 
 ssize_t speed_write(struct mux_stream *st, size_t len)
@@ -166,7 +192,7 @@ void speed_closed(struct mux_stream *st, uint8_t code)
     if (st == theirs)
         theirs = NULL;
     if (st == mine)
-        finish(code == MC_OK);
+        finish(code == MC_OK ? NULL : "broken off");
 }
 
 /* Latency */
@@ -220,6 +246,7 @@ static void ping_tick(void *arg)
     }
     ping_out = true;
     wake_touch();
+    hci_hurry();
     timer_set(&ping_timer, PING_WAIT_MS);
 }
 

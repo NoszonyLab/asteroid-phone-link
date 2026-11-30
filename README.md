@@ -7,6 +7,7 @@ Wi-Fi.
 - the watch's apps need no change, they just have a network
 - Wi-Fi wins whenever it is there
 - idle until something is needed, then back to idle
+- Bluetooth LE for small things, classic Bluetooth by itself for large ones
 
 The phone's side is the *Share the internet connection* setting of the
 [AsteroidOSSync fork](https://github.com/NoszonyLab/AsteroidOSSync/tree/feature/internet).
@@ -15,6 +16,7 @@ The phone's side is the *Share the internet connection* setting of the
 
 - AsteroidOS on a watch with a Linux kernel with TUN and LE L2CAP channels.
 - The fork of AsteroidOSSync on the phone, paired with the watch, with *Share the internet connection* on.
+- For classic Bluetooth: the `bluez5` of `layer/`, and a pairing made with it, see below.
 
 ## Install
 
@@ -30,12 +32,27 @@ systemctl restart phone-link
 ```sh
 phone-linkctl                # status
 phone-linkctl mode request   # only while a program asks for it; also: auto (default), off
-phone-linkctl speed down 256 # kilobytes from the phone, or up
+phone-linkctl speed down 256 # kilobytes from the phone, or up; le or classic behind it for one of them
 phone-linkctl ping 10 200    # count, milliseconds between
+phone-linkctl fast off       # LE only; also: auto (default)
 ```
 
 Programs that want the network for a while can also ask for it on D-Bus: `org.asteroidos.PhoneLink` on the
 system bus, with `Acquire()` and `Release()`.
+
+## Classic Bluetooth
+
+A transfer of more than about 100 kB, or one that takes longer than 3 seconds, moves to a classic connection
+while it runs. When that is quiet for 8 seconds it is closed, and when it breaks, everything goes on over LE.
+It is not used while the watch or the phone saves power. The limits are options of `phone-linkd`.
+
+The classic key comes from pairing over LE. A watch that was paired before has none (`phone-linkctl` says
+*pair again*):
+
+1. On the phone, in the settings of Bluetooth, look at the address of the watch that AsteroidOSSync uses, and
+   forget that one. A watch that also runs Wear OS is there a second time, under another address: leave it alone.
+2. On the watch: `bluetoothctl remove` with the address of the phone.
+3. Pair with AsteroidOSSync as the first time, and compare the numbers.
 
 ## How it works
 
@@ -56,6 +73,7 @@ The recipe builds the last commit on `main`. The packages are in `tmp/deploy/ipk
 ```sh
 make -C watch check                # tests of the protocol, with sanitizers
 tests/run.py DAEMON CTL SYNC       # in network namespaces, with AsteroidOSSync's proxy as the phone
+tests/vm/run.sh SYNC KERNEL DIR    # for a virtual machine with virtual Bluetooth controllers
 ```
 
 `DAEMON` is `watch/phone-linkd-test`, `CTL` `watch/phone-linkctl`, `SYNC` a checkout of AsteroidOSSync.

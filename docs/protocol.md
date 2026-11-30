@@ -16,7 +16,7 @@ All numbers are big endian from here on.
 
 | bytes | |
 |---|---|
-| 2 | length of what follows the header, 1 to 2044 |
+| 2 | length of what follows the header, 1 to 2044; bit 15 set: a control record |
 | 2 | sequence number, from 0, modulo 65536 |
 | n | frames |
 
@@ -35,7 +35,7 @@ what does not fit the socket.
 
 | type | | contents |
 |---|---|---|
-| 1 | HELLO | version (1), window (4), streams (2); first frame of both sides, more bytes are for later versions |
+| 1 | HELLO | version (1), window (4), streams (2), features (1); first frame of both sides; the features may be missing, more bytes are for later versions |
 | 2 | OPEN | kind (1); TCP and UDP: port (2), address length 4 or 16 (1), address; SOURCE and SINK: bytes (4) |
 | 3 | OPEN_OK | |
 | 4 | OPEN_FAIL | code (1) |
@@ -62,10 +62,45 @@ Codes: 1 refused, 2 unreachable, 3 timeout, 4 denied, 5 quota, 6 limit,
 ## Rules
 
 - A direction of a stream may have as many bytes under way as the receiver's
-  HELLO said, plus its WINDOW frames. They are sent when half of the window has
-  been passed on. Datagrams and queries have no window and may be dropped.
+  HELLO said, plus its WINDOW frames. They are sent when half of the window can be
+  granted. The window may grow and shrink in between. Datagrams and queries have no window and may be dropped.
 - A stream is over with both FINs or one RESET. Frames for a stream that is gone
   are ignored; frames with impossible contents end the session.
 - Nothing is sent without a reason: no keepalives, POLICY only together with
   other traffic.
-- When the channel breaks, all streams are over; there is no resumption.
+- When the LE channel breaks, all streams are over; there is no resumption.
+
+## The fast path
+
+A second connection over classic Bluetooth that the watch asks for when a
+transfer is large (feature 1). The LE channel stays. The sequence numbers are
+those of the session, so the two paths make one ordered stream of records:
+
+- A side sends all its records on the fast path from READY on. The other side
+  keeps what comes ahead of records that are still on their way over LE.
+- What was sent on the fast path is kept until it is confirmed, 64 KiB at most.
+- When the fast path is gone, for whatever reason, both sides send RESUME over LE
+  and nothing with a number. With the other's RESUME, what is not confirmed goes
+  out again, over LE. What had come already is recognized by its number.
+
+Control records have no number; in its place is the number that their sender
+expects next, which confirms everything before it. They contain a type (1), then
+the number of the attempt (1) except for ACK, and:
+
+| type | | contents |
+|---|---|---|
+| 1 | ACK | on the fast path, after every 16 KiB that were passed on |
+| 2 | REQUEST | watch to phone |
+| 3 | OFFER | token (16); the phone waits for a connection for 20 s |
+| 4 | REFUSE | reason (1): 1 switched off, 2 power saving |
+| 5 | HELLO | token (16); the watch, first record of the fast path |
+| 6 | READY | the phone, first record of the fast path |
+| 7 | CANCEL | watch to phone, before HELLO |
+| 8 | RESUME | over LE |
+
+The phone's RFCOMM service is `00004002-0000-0000-0000-00A57E401D05`, found with
+SDP. It asks for no security, so that a phone never begins to pair because of a
+stranger. The watch connects with `BT_SECURITY_HIGH`, and only if it has a classic
+key from the authenticated pairing. To the phone, it is the watch that knows the
+token, which went over the encrypted LE channel. Other connections are closed and
+do not disturb the session.

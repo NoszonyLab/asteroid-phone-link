@@ -10,12 +10,15 @@
 #include <systemd/sd-daemon.h>
 #include <unistd.h>
 
-#include "phy.h"
+#include "fast.h"
+#include "hci.h"
 #include "plink.h"
+#include "sdp.h"
 #include "tun.h"
 #include "wake.h"
 
 #define BUSY_MS 1000
+#define FAST_UUID "00004002-0000-0000-0000-00a57e401d05"
 
 struct config cfg = {
     .tun = "phone0",
@@ -25,6 +28,14 @@ struct config cfg = {
     .uid_last = 1000,
     .psm = 0xd7,
     .phy_2m = true,
+    .bluez_dir = "/var/lib/bluetooth",
+    .fast_bytes = 96 * 1024,
+    .fast_queue_ms = 3000,
+    .fast_quiet_ms = 8000,
+    .fast_timeout_ms = 10000,
+    .fast_rest_ms = 60000,
+    .fast_rest_max_ms = 30 * 60000,
+    .no_page_scan = true,
 };
 
 enum mode mode = MODE_AUTO;
@@ -90,7 +101,7 @@ void mode_set(enum mode m)
 static void on_busy(void *arg)
 {
     (void)arg;
-    if (flow_busy()) {
+    if (flow_busy() || fast_busy()) {
         wake_touch();
         timer_set(&busy, BUSY_MS);
     } else {
@@ -104,10 +115,41 @@ static void on_signal(void *arg, uint32_t events)
     stop = true;
 }
 
+static int fast_option(const char *arg)
+{
+    const struct { const char *name; int *to; } times[] = {
+        { "queue", &cfg.fast_queue_ms }, { "quiet", &cfg.fast_quiet_ms }, { "timeout", &cfg.fast_timeout_ms },
+        { "rest", &cfg.fast_rest_ms }, { "restmax", &cfg.fast_rest_max_ms },
+    };
+    const char *v = strchr(arg, '=');
+    size_t n;
+
+    if (!v)
+        return -1;
+    n = v++ - arg;
+    if (n == 4 && !strncmp(arg, "uuid", n))
+        return uuid_parse(v, cfg.fast_uuid);
+    if (n == 5 && !strncmp(arg, "bytes", n)) {
+        cfg.fast_bytes = strtoul(v, NULL, 10);
+        return cfg.fast_bytes ? 0 : -1;
+    }
+    if (n == 4 && !strncmp(arg, "mode", n)) {
+        fast_mode = strcmp(v, "off") ? FM_AUTO : FM_OFF;
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof(times) / sizeof(*times); i++)
+        if (strlen(times[i].name) == n && !strncmp(arg, times[i].name, n))
+            return (*times[i].to = atoi(v)) > 0 ? 0 : -1;
+    return -1;
+}
+
 static int usage(void)
 {
     fputs("usage: phone-linkd [-i interface] [-p psm] [-u uid[-uid]] [-s state directory]\n"
-          "                   [-w wake lock file] [-1] (no 2M PHY)\n", stderr);
+          "                   [-w wake lock file] [-1] [-P] [-f name=value]...\n"
+          "  -1  no 2M PHY\n"
+          "  -P  leave page scan for the phone as it is\n"
+          "  -f  fast path: bytes, queue, quiet, timeout, rest, restmax (ms), uuid, mode\n", stderr);
     return 2;
 }
 
@@ -118,7 +160,8 @@ int main(int argc, char **argv)
     int opt, fd, r = 1;
     char *end;
 
-    while ((opt = getopt(argc, argv, "i:p:u:s:w:1U:")) != -1) {
+    uuid_parse(FAST_UUID, cfg.fast_uuid);
+    while ((opt = getopt(argc, argv, "i:p:u:s:w:f:1PU:F:")) != -1) {
         switch (opt) {
         case 'i': cfg.tun = optarg; break;
         case 'p': cfg.psm = strtoul(optarg, NULL, 0); break;
@@ -130,8 +173,14 @@ int main(int argc, char **argv)
         case 's': cfg.state_dir = optarg; break;
         case 'w': cfg.wake_path = optarg; break;
         case '1': cfg.phy_2m = false; break;
+        case 'P': cfg.no_page_scan = false; break;
+        case 'f':
+            if (fast_option(optarg) < 0)
+                return usage();
+            break;
 #ifdef TEST_TRANSPORT
         case 'U': cfg.unix_path = optarg; break;
+        case 'F': cfg.fast_path = optarg; break;
 #endif
         default: return usage();
         }
@@ -156,8 +205,8 @@ int main(int argc, char **argv)
     }
     if (bus_start() < 0)
         goto out;
-    if (cfg.phy_2m && !cfg.unix_path && phy_start() < 0)
-        perror("2M PHY");
+    if (!cfg.unix_path && hci_start() < 0)
+        perror("bluetooth management");
     flow_update();
     link_start();
     sig = (struct ev){ .fd = signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK), .cb = on_signal };
@@ -168,8 +217,9 @@ int main(int argc, char **argv)
         int64_t ms = timers_run();
 
         link_flush();
-        if (!busy.at && flow_busy()) {
+        if (!busy.at && (flow_busy() || fast_busy())) {
             wake_touch();
+            hci_hurry();
             timer_set(&busy, BUSY_MS);
             state_changed();
         }

@@ -10,6 +10,8 @@
 #define MUX_VERSION 1
 #define MUX_STREAMS 32
 #define MUX_WINDOW 16384u
+#define MUX_WINDOW_FAST 65536u /* while the faster transport is in use; and the ring */
+#define MUX_FEATURE_FAST 1
 #define MUX_DATA 1024
 #define MUX_DGRAM 1472
 #define MUX_HDR 5
@@ -36,7 +38,8 @@ struct mux_stream {
     uint8_t kind;
     bool used, opening;
     bool tx_ready, tx_fin, rx_fin, rx_fin_told;
-    uint32_t tx_window, rx_window, consumed;
+    uint32_t tx_window, rx_window;
+    uint64_t moved; /* both ways */
     uint8_t *ring;
     uint32_t head, len;
     uint32_t arg; /* bytes of KIND_SOURCE */
@@ -71,6 +74,8 @@ struct mux {
     uint16_t next_id;
     uint32_t peer_window;
     uint16_t peer_streams;
+    uint8_t peer_features;
+    uint32_t window; /* what a stream may have under way to us */
     size_t max;
     unsigned rr;
     struct mux_stream st[MUX_STREAMS];
@@ -80,7 +85,7 @@ struct mux {
 };
 
 /* max: what mux_fill() will be given room for */
-void mux_init(struct mux *m, size_t max, const struct mux_ops *ops, void *ctx);
+void mux_init(struct mux *m, size_t max, uint8_t features, const struct mux_ops *ops, void *ctx);
 /* Ends every stream, with closed(code) */
 void mux_shutdown(struct mux *m, uint8_t code);
 /* 0, or -1 with m->error set: the session has to end */
