@@ -18,6 +18,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.asteroidos.sync.internet.FastPath;
 import org.asteroidos.sync.internet.AddressPolicy;
 import org.asteroidos.sync.internet.InternetProxy;
 import org.asteroidos.sync.internet.Transport;
@@ -25,7 +29,7 @@ import org.asteroidos.sync.internet.Uplink;
 
 public class FakePhone {
     static volatile InternetProxy current;
-    static volatile boolean online = true;
+    static volatile boolean online = true, saving, fastOff;
 
     static synchronized void say(String s) {
         System.out.println(s);
@@ -35,6 +39,10 @@ public class FakePhone {
     static Transport transport(String path) throws IOException {
         SocketChannel ch = SocketChannel.open(StandardProtocolFamily.UNIX);
         ch.connect(UnixDomainSocketAddress.of(path));
+        return transport(ch);
+    }
+
+    static Transport transport(SocketChannel ch) {
         return new Transport() {
             @Override public int read(byte[] buf) throws IOException { return ch.read(ByteBuffer.wrap(buf)); }
             @Override public void write(byte[] data) throws IOException {
@@ -43,6 +51,44 @@ public class FakePhone {
             }
             @Override public int mtu() { return 2048; }
             @Override public void close() throws IOException { ch.close(); }
+        };
+    }
+
+    static FastPath fastPath(String path) {
+        return new FastPath() {
+            private ServerSocketChannel server;
+
+            @Override public boolean isAllowed() { return path != null && !fastOff; }
+            @Override public boolean isPowerSaving() { return saving; }
+            @Override public synchronized boolean open(Listener listener) {
+                close();
+                try {
+                    Files.deleteIfExists(Path.of(path));
+                    ServerSocketChannel s = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                    s.bind(UnixDomainSocketAddress.of(path));
+                    server = s;
+                    Thread t = new Thread(() -> {
+                        try {
+                            while (true) listener.onAccepted(transport(s.accept()));
+                        } catch (IOException ignored) {
+                        }
+                    });
+                    t.setDaemon(true);
+                    t.start();
+                    return true;
+                } catch (IOException e) {
+                    return false;
+                }
+            }
+
+            @Override public synchronized void close() {
+                try {
+                    if (server != null) server.close();
+                    server = null;
+                    Files.deleteIfExists(Path.of(path));
+                } catch (IOException ignored) {
+                }
+            }
         };
     }
 
@@ -79,6 +125,7 @@ public class FakePhone {
         long limit = args.contains("--limit") ? Long.parseLong(args.get(args.indexOf("--limit") + 1)) : -1;
         boolean again = args.contains("--reconnect"), lan = args.contains("--lan");
         Uplink uplink = uplink(dns, limit);
+        FastPath fast = args.contains("--fast") ? fastPath(args.get(args.indexOf("--fast") + 1)) : null;
         AddressPolicy policy = new AddressPolicy(new AddressPolicy.Settings() {
             @Override public boolean allowLan() { return lan; }
             @Override public boolean isOwn(InetAddress a) {
@@ -95,9 +142,10 @@ public class FakePhone {
         do {
             CountDownLatch done = new CountDownLatch(1);
             try {
-                current = new InternetProxy(transport(socket), uplink, policy, new InternetProxy.Listener() {
+                current = new InternetProxy(transport(socket), uplink, policy, fast, new InternetProxy.Listener() {
                     @Override public void onOnline() { say("online"); }
                     @Override public void onActive(boolean active) { say(active ? "active" : "quiet"); }
+                    @Override public void onFast(boolean fast) { say(fast ? "fast" : "slow"); }
                     @Override public void onEnded(Throwable cause) {
                         say("ended: " + cause);
                         done.countDown();
@@ -118,6 +166,8 @@ public class FakePhone {
                 String[] w = line.split(" ");
                 InternetProxy p = current;
                 switch (w[0]) {
+                    case "saving": saving = w[1].equals("on"); break;
+                    case "fast": fastOff = w[1].equals("off"); break;
                     case "offline": online = false; break;
                     case "online": online = true; break;
                     case "drop": p.stop(); break;

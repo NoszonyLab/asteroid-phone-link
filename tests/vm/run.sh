@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # run.sh ASTEROIDOSSYNC KERNEL.deb WORKDIR, in an image with the build tools, a
-# JDK, bluez-test-tools, dbus, kmod, cpio and busybox; leaves WORKDIR/{vmlinuz,initrd}
+# JDK, btvirt of BlueZ with btvirt.patch, dbus, kmod, cpio and busybox; leaves WORKDIR/{vmlinuz,initrd}
 # for qemu-system-x86_64 -enable-kvm -m 2G -nographic -append console=ttyS0
 set -e
 here=$(cd "$(dirname "$0")" && pwd); sync=$1; deb=$2; work=$3
@@ -23,7 +23,7 @@ cp "$work/watch/phone-linkd" "$work/watch/phone-linkctl" "$work/l2peer" "$root/u
 for b in btvirt dbus-daemon ip; do cp "$(command -v $b)" "$root/usr/bin/"; done
 cp "$(command -v depmod)" "$root/usr/sbin/depmod"; cp "$(command -v modprobe)" "$root/usr/sbin/modprobe"
 cp /bin/busybox "$root/usr/bin/"
-for a in sh mount mkdir ls cat grep sleep kill pidof poweroff uname tail echo head dmesg; do ln -sf busybox "$root/usr/bin/$a"; done
+for a in sh mount mkdir ls cat grep sleep kill pidof poweroff uname tail echo cut sed ps ; do ln -sf busybox "$root/usr/bin/$a"; done
 find "$root" -type f \( -perm -u+x -o -name "*.so*" \) -exec ldd {} \; 2>/dev/null | grep -oE '/[^ ]+\.so[^ ]*' | sort -u | while read -r l; do
     [ -e "$root$l" ] && continue; case $l in "$root"*) continue ;; esac; mkdir -p "$root$(dirname "$l")"; cp -L "$l" "$root$l"; done
 echo root:x:0:0:root:/:/bin/sh > "$root/etc/passwd"; echo root:x:0: > "$root/etc/group"

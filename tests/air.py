@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The radio link: a relay between two unix sockets with rate, delay, cuts and losses."""
+"""A radio link: a relay between two unix sockets with rate, delay, cuts and losses."""
 import os
 import queue
 import socket
@@ -8,8 +8,9 @@ import time
 
 
 class Air:
-    def __init__(self, path, to):
+    def __init__(self, path, to, stream=False):
         self.to = to
+        self.stream = stream  # RFCOMM: bytes; else a packet is a record
         self.rate = 0  # bytes per second each way
         self.delay = 0.0
         self.lose = 0  # records towards the watch to drop, as a packet is a record
@@ -48,8 +49,11 @@ class Air:
             while d := a.recv(1024):
                 if self.rate:
                     time.sleep(len(d) / self.rate)
+                if self.stream:
+                    q.put((time.monotonic() + self.delay, d))
+                    continue
                 buf += d
-                while len(buf) >= 4 and len(buf) >= (n := 4 + int.from_bytes(buf[:2], "big")):
+                while len(buf) >= 4 and len(buf) >= (n := 4 + (int.from_bytes(buf[:2], "big") & 0x7FFF)):
                     d, buf = buf[:n], buf[n:]
                     if self.lose and up:
                         self.lose -= 1

@@ -86,6 +86,7 @@ class Proc:
 class World:
     daemon = phone = None
     opts = []
+    fast = False
 
     def __init__(self, daemon, ctl, sync):
         self.bin, self.ctlbin = daemon, ctl
@@ -109,7 +110,7 @@ class World:
 <policy context="default"><allow user="*"/><deny own="*"/><deny send_type="method_call"/><allow send_type="signal"/>
 <allow send_requested_reply="true" send_type="method_return"/><allow send_requested_reply="true" send_type="error"/>
 <allow receive_type="method_call"/><allow receive_type="method_return"/><allow receive_type="error"/><allow receive_type="signal"/>
-<allow send_destination="org.freedesktop.DBus"/></policy>
+<allow send_destination="org.freedesktop.DBus"/><allow own="com.nokia.mce"/><allow send_destination="com.nokia.mce"/></policy>
 <include>{os.path.abspath(HERE)}/../watch/data/org.asteroidos.PhoneLink.conf</include></busconfig>""")
         self.bus_env = {"DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={TMP}/bus"}
         self.bus = Proc("watch", ["dbus-daemon", "--config-file", TMP + "/bus.conf", "--nofork", "--nopidfile"])
@@ -120,14 +121,18 @@ class World:
         self.proxy = Proc("watch", ["python3", "-c", SERVFAIL])
         self.proxy.wait("ready")
         self.air = Air(self.air_sock, self.sock)
+        self.fast_sock, self.fast_air_sock = TMP + "/fast", TMP + "/fast-air"
+        self.fast_air = Air(self.fast_air_sock, self.fast_sock, stream=True)
 
     def start(self, wait=True):
-        self.daemon = Proc("watch", [self.bin, "-U", self.sock, "-s", self.state, "-w", self.wake, *self.opts], **self.bus_env)
+        self.daemon = Proc("watch", [self.bin, "-U", self.sock, "-s", self.state, "-w", self.wake, "-F", self.fast_air_sock, *self.opts], **self.bus_env)
         if wait:
             until(lambda: self.status("State"), 10, "daemon")
 
-    def fresh(self, connect=True):
+    def fresh(self, connect=True, fast=None, opts=()):
         self.stop()
+        self.fast, self.opts = fast is not None, list(opts)
+        self.fast_air.rate, self.fast_air.delay, self.fast_air.down = fast or 0, 0.02, False
         shutil.rmtree(self.state, ignore_errors=True)
         open(self.wake, "w").close()
         self.air.rate, self.air.delay, self.air.lose, self.air.down = 0, 0, 0, False
@@ -136,7 +141,8 @@ class World:
             self.connect()
 
     def connect(self, *args):
-        self.phone = Proc("phone", [*self.fake, "--socket", self.air_sock, "--dns", WEB, *args])
+        self.phone = Proc("phone", [*self.fake, "--socket", self.air_sock, "--dns", WEB, *args,
+                                    *(["--fast", self.fast_sock] if self.fast else [])])
         self.phone.wait("online")
         until(lambda: self.status("State") in ("idle", "active"))
 
@@ -148,6 +154,7 @@ class World:
                     assert r == 0, (r, p.lines[-40:])
         self.phone = self.daemon = None
         self.air.cut()
+        self.fast_air.cut()
 
     def ctl(self, args, ok=True, uid=None):
         r = ns("watch", f"DBUS_SYSTEM_BUS_ADDRESS=unix:path={TMP}/bus {self.ctlbin} {args}", uid)
@@ -406,7 +413,7 @@ def test_strangers(w):
         s.close()
         return got
 
-    hello = 4 + 5 + 7
+    hello = 4 + 5 + 8
     assert len(stranger(b"GET / HTTP/1.0\r\n\r\n")) <= hello
     assert len(stranger(b"\0\x05\0\0\x0d\0\0\0\0")) <= hello
     # one that says nothing is dropped after a while
@@ -546,6 +553,170 @@ def test_idle(w):
     p.kill()
 
 
+def bytes_of(w):
+    s = w.status()
+    return int(s["LeBytes"]), int(s["FastBytes"])
+
+
+def timed(w, n):
+    t = time.monotonic()
+    w.get(n, WEB)
+    return time.monotonic() - t
+
+
+def test_fast(w):
+    """A large transfer gets the fast path by itself, a small one does not, and it goes again."""
+    w.fresh(fast=400_000, opts=["-f", "quiet=2000"])
+    w.air.rate, w.air.delay = 50_000, 0.03
+    w.get(40_000, WEB)
+    assert w.status("Fast") == "idle" and bytes_of(w)[1] == 0
+    t = timed(w, 1_000_000)
+    le, fast = bytes_of(w)
+    print(f"   1 MB in {t:.1f} s, LE {le}, fast {fast}")
+    assert t < 8 and fast > 700_000, (t, le, fast)
+    assert w.status("Fast") == "on" and w.phone.has("fast")
+    w.phone.wait("slow", 6)
+    until(lambda: w.status("Fast") == "idle")
+    fast = bytes_of(w)[1]
+    w.get(20_000, WEB)
+    assert bytes_of(w)[1] == fast, "small things stay on LE"
+    open(TMP + "/up", "wb").write(BLOB[:700_000])
+    r = w.curl(f"http://{WEB}/", "--data-binary", f"@{TMP}/up", "-H", "'Expect:'")
+    assert r.stdout == "700000 good" and bytes_of(w)[1] > fast + 400_000, r
+
+
+def test_fast_queue(w):
+    """A transfer that takes long is a reason as well, a trickle is not."""
+    w.fresh(fast=400_000, opts=["-f", "bytes=100000000", "-f", "queue=1500"])
+    w.air.rate = 20_000
+    open(TMP + "/up", "wb").write(BLOB[:300_000])
+    r = w.curl(f"http://{WEB}/", "--data-binary", f"@{TMP}/up", "-H", "'Expect:'")
+    assert r.stdout == "300000 good" and bytes_of(w)[1] > 100_000, r
+    w.fresh(fast=400_000, opts=["-f", "bytes=100000000", "-f", "queue=1500"])
+    for _ in range(12):
+        w.get(800, WEB)
+        time.sleep(0.4)
+    assert bytes_of(w)[1] == 0
+
+
+def test_fast_breaks(w):
+    """It can break at any moment; nothing is lost and nothing comes twice."""
+    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "rest=100", "-f", "restmax=100"])
+    w.air.rate, w.air.delay = 60_000, 0.02
+    for k in range(6):
+        threading.Timer(0.5 + 0.37 * k, w.fast_air.cut).start()
+    w.get(1_000_000, WEB)
+    assert w.daemon.has("closed by the phone"), w.daemon.lines
+    assert int(w.status("Sessions")) == 1
+    le, fast = bytes_of(w)
+    assert fast > 100_000 and le > 10_000
+
+
+def test_fast_not_there(w):
+    """No way through: the transfer goes on over LE, and nobody tries again at once."""
+    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "timeout=1500"])
+    w.fast_air.down = True
+    w.air.rate = 100_000
+    w.get(300_000, WEB)
+    assert w.status("Fast") == "resting" and w.status("Sessions") == "1", w.status()
+    tries = sum("fast path" in l for l in w.daemon.lines)
+    w.get(300_000, WEB)
+    assert sum("fast path" in l for l in w.daemon.lines) == tries == 1, w.daemon.lines
+    # somebody who takes the connection and says nothing
+    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "timeout=1500"])
+    w.fast_air.to = TMP + "/dead"
+    dead = socket.socket(socket.AF_UNIX)
+    dead.bind(TMP + "/dead")
+    dead.listen(4)
+    w.air.rate = 100_000
+    w.get(400_000, WEB)
+    assert w.daemon.has("fast path: no greeting") and w.status("Sessions") == "1", w.daemon.lines
+    w.fast_air.to = w.fast_sock
+    os.unlink(TMP + "/dead")
+    w.get(1000)
+
+
+def test_fast_forbidden(w):
+    """Battery saver on either side, and both switches."""
+    w.fresh(fast=400_000, opts=["-f", "bytes=20000", "-f", "rest=200"])
+    w.air.rate = 200_000
+    w.phone.say("saving on")
+    w.get(200_000, WEB)
+    assert bytes_of(w)[1] == 0 and w.status("FastReason") == "the phone saves power", w.status()
+    w.phone.say("saving off")
+    w.phone.say("fast off")
+    time.sleep(0.5)
+    w.get(200_000, WEB)
+    assert bytes_of(w)[1] == 0 and w.status("FastReason") == "switched off on the phone", w.status()
+    w.phone.say("fast on")
+    mce = Proc("watch", ["python3", "-c", MCE], **w.bus_env)
+    mce.wait("ready")
+    time.sleep(1)
+    w.get(200_000, WEB)
+    assert bytes_of(w)[1] == 0 and w.status("FastReason") == "power saving", w.status()
+    mce.stop(signal.SIGKILL)
+    w.ctl("fast off")
+    w.get(200_000, WEB)
+    assert bytes_of(w)[1] == 0 and w.status("Fast") == "off"
+    w.ctl("fast auto")
+    w.air.rate = 60_000
+    w.get(500_000, WEB)
+    assert bytes_of(w)[1] > 100_000
+    # while it is on
+    w.phone.say("saving on")
+    w.phone.wait("slow", 5)
+    until(lambda: w.status("Fast") in ("idle", "resting"))
+    w.get(20_000, WEB)
+    # an app without it
+    w.fresh(opts=["-f", "bytes=20000"])
+    w.get(200_000, WEB)
+    assert w.status("FastReason") == "the phone's app is older" and w.status("Fast") == "not possible"
+
+
+# mce, saving power
+MCE = r'''
+import os,socket,struct
+s=socket.socket(socket.AF_UNIX); s.connect(os.environ["DBUS_SYSTEM_BUS_ADDRESS"].split("path=")[1])
+s.sendall(b"\0AUTH EXTERNAL "+str(os.getuid()).encode().hex().encode()+b"\r\n"); s.recv(100); s.sendall(b"BEGIN\r\n")
+def field(code,sig,v): return bytes([code,1])+sig+b"\0"+struct.pack("<I",len(v))+v+b"\0"
+def send(kind,serial,fields,body=b""):
+    f=b""
+    for x in fields: f+=b"\0"*(-len(f)%8)+x
+    m=b"l"+bytes([kind,0,1])+struct.pack("<III",len(body),serial,len(f))+f
+    s.sendall(m+b"\0"*(-len(m)%8)+body)
+D=b"org.freedesktop.DBus"
+def call(n,member,sig=None,body=b""):
+    send(1,n,[field(1,b"o",b"/org/freedesktop/DBus"),field(2,b"s",D),field(3,b"s",member),field(6,b"s",D)]+([bytes([8,1])+b"g\0"+bytes([len(sig)])+sig+b"\0"] if sig else []),body)
+call(1,b"Hello"); call(2,b"RequestName",b"su",struct.pack("<I",13)+b"com.nokia.mce\0"+b"\0\0"+struct.pack("<I",4))
+print("ready",flush=True)
+buf=b""; n=10
+while True:
+    buf+=s.recv(65536)
+    while len(buf)>=16:
+        bl,serial,fl=struct.unpack("<III",buf[4:16]); total=16+fl+(-fl%8)+bl
+        if len(buf)<total: break
+        m,buf=buf[:total],buf[total:]
+        if m[1]==1 and b"get_psm_state" in m:
+            i=m.index(b"\x07\x01s\0")+4; l=struct.unpack("<I",m[i:i+4])[0]; who=m[i+4:i+4+l]
+            n+=1; send(2,n,[bytes([5,1])+b"u\0"+struct.pack("<I",serial),field(6,b"s",who),bytes([8,1])+b"g\0\1b\0"],struct.pack("<I",1))
+'''
+
+
+def test_fast_speed(w):
+    w.fresh(fast=300_000)
+    w.air.rate = 50_000
+    for on, low, high in (("le", 30, 60), ("classic", 150, 330)):
+        r = w.ctl(f"speed down 600 {on}" if on == "classic" else f"speed down 200 {on}")
+        print("   " + on + " " + r.strip())
+        assert low < float(re.search(r"([\d.]+) kB/s", r).group(1)) < high, r
+    r = w.ctl("speed up 600 classic")
+    assert float(re.search(r"([\d.]+) kB/s", r).group(1)) > 150, r
+    r = w.ctl("speed up 200 le")
+    assert float(re.search(r"([\d.]+) kB/s", r).group(1)) < 60, r
+    w.fast_air.down = True
+    assert "not accepted" in w.ctl("speed down 100 classic", ok=False)
+
+
 def test_restart(w):
     w.fresh()
     rules = lambda: sh("nsenter --net=/run/netns/watch ip rule; nsenter --net=/run/netns/watch ip route show table 7410")
@@ -580,7 +751,7 @@ for b in ("198.18.55.1","127.0.0.1"):
 
 
 def soak(w, seconds):
-    w.fresh()
+    w.fresh(fast=400_000, opts=["-f", "bytes=30000", "-f", "quiet=1000", "-f", "timeout=1500", "-f", "rest=200", "-f", "restmax=500"])
     w.phone.stop()
     w.connect("--reconnect")
     w.air.rate, w.air.delay = 300_000, 0.01
@@ -615,7 +786,14 @@ def soak(w, seconds):
     while time.monotonic() < end:
         time.sleep(rnd.uniform(1, 8))
         x = rnd.random()
-        if x < .5:
+        for _ in range(rnd.randint(0, 6)):
+            time.sleep(rnd.random() / 2)
+            w.fast_air.cut()
+        if x < .15:
+            w.fast_air.down = not w.fast_air.down
+        elif x < .25:
+            w.phone.say(rnd.choice(["saving on", "saving off", "fast off", "fast on"]))
+        elif x < .5:
             w.air.cut()
         elif x < .7:
             w.air.lose = rnd.randint(1, 3)
@@ -635,6 +813,13 @@ def soak(w, seconds):
     time.sleep(8)
     rss = re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{pid}/status").read()).group(1)
     now = len(os.listdir(f"/proc/{pid}/fd"))
+    print(f"   LE and fast bytes {bytes_of(w)}, times fast {sum(l == 'fast path: on' for l in w.daemon.lines)}, "
+          f"ended {sum(l.startswith('fast path: ') for l in w.daemon.lines)}")
+    reasons = {}
+    for l in w.daemon.lines:
+        if l.startswith("phone: "):
+            reasons[l] = reasons.get(l, 0) + 1
+    print(f"   {reasons}")
     print(f"   {stats}, sessions {w.status('Sessions')}, fds {fds} -> {now}, RSS {rss} kB")
     assert now <= fds and stats["ok"] > stats["cut"]
 

@@ -6,18 +6,20 @@ export PATH=/jre/bin:/usr/sbin:/usr/bin:/sbin:/bin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs run /run; mount -t tmpfs tmp /tmp
 mkdir -p /var/lib /run/dbus; ip link set lo up 2>/dev/null
 depmod -a 2>/dev/null
-for m in cryptomgr sha256_generic hmac seqiv ctr jitterentropy_rng drbg aes_generic af_alg algif_skcipher algif_hash crc16 ecdh_generic cmac ecb aes_x86_64 bluetooth hci_vhci tun; do modprobe $m 2>/dev/null; done
+for m in cryptomgr sha256_generic hmac seqiv ctr jitterentropy_rng drbg aes_generic af_alg algif_skcipher algif_hash crc16 ecdh_generic cmac ecb aes_x86_64 bluetooth rfcomm hci_vhci tun; do modprobe $m 2>/dev/null; done
 echo "kernel $(uname -r)"
 (sleep 1000 | btvirt -l2 -L) >/tmp/btvirt.log 2>&1 &
 sleep 4; ls /sys/class/bluetooth; cat /tmp/btvirt.log
 fail=0
 step() { name=$1; shift; echo "== $name"; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fail=1; fi; }
+only=$(sed -n 's/.*only=//p' /proc/cmdline | cut -d' ' -f1)
 cat > /tmp/bus.conf <<X
 <busconfig><type>system</type><listen>unix:path=/tmp/bus</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow user="*"/><allow own="*"/><allow send_type="method_call"/><allow send_type="signal"/><allow send_requested_reply="true" send_type="method_return"/><allow send_requested_reply="true" send_type="error"/><allow receive_type="method_call"/><allow receive_type="method_return"/><allow receive_type="error"/><allow receive_type="signal"/></policy></busconfig>
 X
 dbus-daemon --config-file /tmp/bus.conf --nofork --nopidfile &
 sleep 1; export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/bus
+if [ "$only" != classic ]; then
 step "adapters" l2peer setup
 phone-linkd -w /dev/null 2>/tmp/daemon.log &
 sleep 1
@@ -45,11 +47,60 @@ sleep .05; kill -STOP $D; sleep 3; kill -CONT $D
 step "stalled daemon" sh -c "wait $S 2>/dev/null; sleep 5; cat /tmp/stall.log; grep -q 2000000 /tmp/stall.log"
 step "no record lost" sh -c '! grep -E "lost|error" /tmp/daemon.log'
 # the radio goes away under it
-phone-linkctl speed down 8000 > /tmp/cut.log 2>&1 & 
+phone-linkctl speed down 16000 > /tmp/cut.log 2>&1 & 
 sleep .1; l2peer disconnect; sleep 2
-step "cut" sh -c 'phone-linkctl status | grep -q "State: disconnected" && grep -q stopped /tmp/cut.log'
-kill %?bridge 2>/dev/null
+step "cut" sh -c 'phone-linkctl status | grep -q "State: disconnected" && grep -q broken /tmp/cut.log'
 step "again" l2peer open3
-cat /tmp/daemon.log; tail -3 /tmp/phone.log
+cat /tmp/daemon.log
+fi
+
+# Both transports
+echo "==== classic"
+kill $(pidof phone-linkd) $(pidof java) $(pidof l2peer) $(pidof btvirt) 2>/dev/null; sleep 2
+(sleep 1000 | btvirt -l2) >/tmp/btvirt.log 2>&1 &
+sleep 4
+step "two controllers of both kinds" l2peer setup-dual
+step "LE pairing gives a classic key" l2peer ctkd
+step "nobody has to be listened to" l2peer pagescan0
+l2peer store8
+start() {
+    phone-linkd -w /dev/null -f quiet=3000 "$@" 2>/tmp/daemon2.log &
+    sleep 1
+    l2peer bridge /tmp/l2 >/dev/null &
+    sleep 1
+    java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast > /tmp/phone.log 2>&1 &
+    sleep 4
+}
+finish() { kill $(pidof phone-linkd) $(pidof java) $(pidof l2peer) 2>/dev/null; sleep 2; }
+l2peer forget-classic-phone
+l2peer rfcomm /tmp/fast > /tmp/rfcomm.log 2>&1 &
+l2peer listen 20 > /tmp/heard.log & H=$!
+start
+step "a phone that has lost the key: LE goes on" sh -c '! phone-linkctl speed down 10 classic && phone-linkctl speed down 100 le'
+wait $H; R=$?
+step "and nobody pairs" sh -c "cat /tmp/heard.log; exit $R"
+cat /tmp/daemon2.log /tmp/rfcomm.log
+finish
+step "paired again" l2peer unpair ctkd
+l2peer store8
+l2peer rfcomm /tmp/fast > /tmp/rfcomm.log 2>&1 &
+start
+step "possible" sh -c 'phone-linkctl status | grep -x "Fast: idle"'
+step "what bluetoothd asks for is taken back" sh -c 'l2peer accept-pages; sleep 1; l2peer pagescan0'
+step "link" sh -c 'phone-linkctl status | grep "^Link: .*MTU 2048"'
+step "classic down" phone-linkctl speed down 4000 classic
+step "classic up" phone-linkctl speed up 4000 classic
+cat /tmp/daemon2.log /tmp/rfcomm.log
+step "LE down" phone-linkctl speed down 1000 le
+step "back to LE when quiet" sh -c 'phone-linkctl speed down 500 classic; phone-linkctl status | grep -x "Fast: on"; sleep 6; phone-linkctl status | grep -x "Fast: idle"'
+step "by itself" sh -c 'phone-linkctl speed down 8000 & sleep 4; phone-linkctl status | grep -E "^(Fast|FastBytes)"; wait'
+phone-linkctl status; cat /tmp/daemon2.log /tmp/phone.log
+finish
+for key in "" 4; do
+    l2peer store$key
+    start
+    step "no key, or one that nobody compared ($key)" sh -c 'phone-linkctl status | grep -x "Fast: not possible" && ! phone-linkctl speed down 10 classic'
+    finish
+done
 echo "result $fail"
 poweroff -f

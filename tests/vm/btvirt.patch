@@ -1,0 +1,31 @@
+BlueZ 5.86: with LE and BR/EDR to the same device, the emulator ends the
+authentication of one on the other.
+
+--- a/emulator/btdev.c
++++ b/emulator/btdev.c
+@@ -78,6 +78,7 @@
+ 	uint16_t handle;
+ 	uint8_t  type;
+ 	uint8_t  past_mode;
++	bool bredr;
+ 	struct btdev *dev;
+ 	struct btdev_conn *link;
+ 	struct queue *links;
+@@ -1367,6 +1368,8 @@
+ 
+ 		if (link_type == 0x01) {
+ 			conn = conn_add_acl(btdev, bdaddr, BDADDR_BREDR);
++			if (conn)
++				conn->bredr = conn->link->bredr = true;
+ 			if (!conn)
+ 				return;
+ 		} else {
+@@ -1559,7 +1562,7 @@
+ 	const struct btdev_conn *conn = data;
+ 	const uint8_t *bdaddr = match_data;
+ 
+-	return !memcmp(conn->link->dev->bdaddr, bdaddr, 6);
++	return conn->bredr && !memcmp(conn->link->dev->bdaddr, bdaddr, 6);
+ }
+ 
+ static int cmd_create_conn_cancel(struct btdev *dev, const void *data,
