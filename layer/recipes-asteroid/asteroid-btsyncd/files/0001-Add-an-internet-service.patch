@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakub Mendyka <jkmendyka@gmail.com>
+Date: Mon, 30 Nov 2026 00:56:00 +0100
+Subject: [PATCH] Add an internet service: where the phone can open its channel
+
+phone-linkd (org.asteroidos.PhoneLink) routes the watch's connections through
+the phone over an L2CAP channel. The phone learns from this characteristic
+which one it is, and from a notification when it comes and goes.
+
+Upstream-Status: Pending
+---
+ src/CMakeLists.txt      |  2 +
+ src/application.cpp     |  2 +
+ src/common.h            |  7 +++
+ src/internetservice.cpp | 95 +++++++++++++++++++++++++++++++++++++++++
+ src/internetservice.h   | 71 ++++++++++++++++++++++++++++++
+ 5 files changed, 177 insertions(+)
+ create mode 100644 src/internetservice.cpp
+ create mode 100644 src/internetservice.h
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 662aa0a..819193c 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -9,6 +9,7 @@ set(
+ 	screenshotservice.cpp
+ 	settime.cpp
+ 	timeservice.cpp
++	internetservice.cpp
+ 	service.cpp
+ 	characteristic.cpp
+ 	descriptor.cpp
+@@ -29,6 +30,7 @@ set(
+ 	screenshotservice.h
+ 	settime.h
+ 	timeservice.h
++	internetservice.h
+ 	service.h
+ 	characteristic.h
+ 	descriptor.h
+diff --git a/src/application.cpp b/src/application.cpp
+index e0a45e7..9a4db6a 100644
+--- a/src/application.cpp
++++ b/src/application.cpp
+@@ -22,6 +22,7 @@
+ #include "batteryservice.h"
+ #include "screenshotservice.h"
+ #include "timeservice.h"
++#include "internetservice.h"
+ 
+ #include <QDBusMetaType>
+ 
+@@ -35,6 +36,7 @@ Application::Application(QDBusConnection bus, QObject *parent) : QObject(parent)
+     addService(new BatteryService(3, bus));
+     addService(new ScreenshotService(4, bus));
+     addService(new TimeService(5, bus));
++    addService(new InternetService(6, bus));
+ 
+     qDBusRegisterMetaType<InterfaceList>();
+     qDBusRegisterMetaType<ManagedObjectList>();
+diff --git a/src/common.h b/src/common.h
+index 97475b9..02286e5 100644
+--- a/src/common.h
++++ b/src/common.h
+@@ -44,6 +44,10 @@
+ #define SCREENSHOT_MAIN_IFACE        "org.nemomobile.lipstick"
+ #define SCREENSHOT_PATH_BASE         "/org/nemomobile/lipstick/screenshot"
+ 
++#define PHONELINK_SERVICE_NAME       "org.asteroidos.PhoneLink"
++#define PHONELINK_MAIN_IFACE         "org.asteroidos.PhoneLink1"
++#define PHONELINK_PATH               "/org/asteroidos/PhoneLink"
++
+ /* GATT Services and Characteristics UUIDs */
+ 
+ #define MEDIA_UUID        "00007071-0000-0000-0000-00A57E401D05"
+@@ -74,4 +78,7 @@
+ #define TIME_UUID         "00005071-0000-0000-0000-00A57E401D05"
+ #define TIME_SET_UUID     "00005001-0000-0000-0000-00A57E401D05"
+ 
++#define INTERNET_UUID     "00004071-0000-0000-0000-00A57E401D05"
++#define INTERNET_PSM_UUID "00004001-0000-0000-0000-00A57E401D05"
++
+ #endif // COMMON_H
+diff --git a/src/internetservice.cpp b/src/internetservice.cpp
+new file mode 100644
+index 0000000..9278865
+--- /dev/null
++++ b/src/internetservice.cpp
+@@ -0,0 +1,95 @@
++/*
++ * Copyright (C) 2017 - Florent Revest <revestflo@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <QDBusMessage>
++#include <QDBusPendingCallWatcher>
++#include <QDBusPendingReply>
++#include <QDBusServiceWatcher>
++#include <QDebug>
++
++#include "internetservice.h"
++#include "common.h"
++
++InternetPsmChrc::InternetPsmChrc(QDBusConnection bus, int index, Service *service) : Characteristic(bus, index, INTERNET_PSM_UUID, {"encrypt-authenticated-read", "encrypt-authenticated-notify"}, service), m_value(2, 0)
++{
++    QDBusConnection system = QDBusConnection::systemBus();
++
++    connect(this, SIGNAL(valueChanged()), this, SLOT(emitPropertiesChanged()));
++    system.connect(PHONELINK_SERVICE_NAME, PHONELINK_PATH, DBUS_PROPERTIES_IFACE, "PropertiesChanged",
++                   this, SLOT(onPropertiesChanged(QString, QVariantMap, QStringList)));
++    QDBusServiceWatcher *watcher = new QDBusServiceWatcher(PHONELINK_SERVICE_NAME, system, QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration, this);
++    connect(watcher, SIGNAL(serviceRegistered(QString)), this, SLOT(update()));
++    connect(watcher, SIGNAL(serviceUnregistered(QString)), this, SLOT(clear()));
++    update();
++}
++
++void InternetPsmChrc::update()
++{
++    QDBusMessage get = QDBusMessage::createMethodCall(PHONELINK_SERVICE_NAME, PHONELINK_PATH, DBUS_PROPERTIES_IFACE, "Get");
++    get << PHONELINK_MAIN_IFACE << "Psm";
++    get.setAutoStartService(false);
++
++    QDBusPendingCallWatcher *call = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(get), this);
++    connect(call, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
++        QDBusPendingReply<QDBusVariant> reply = *call;
++        if (reply.isValid())
++            setPsm(reply.value().variant().toUInt());
++        call->deleteLater();
++    });
++}
++
++void InternetPsmChrc::clear()
++{
++    setPsm(0);
++}
++
++void InternetPsmChrc::onPropertiesChanged(QString interface, QVariantMap changed, QStringList)
++{
++    if (interface == PHONELINK_MAIN_IFACE && changed.contains("Psm"))
++        setPsm(changed["Psm"].toUInt());
++}
++
++void InternetPsmChrc::setPsm(quint16 psm)
++{
++    QByteArray value(2, 0);
++    value[0] = psm & 0xff;
++    value[1] = psm >> 8;
++    if (value == m_value)
++        return;
++    m_value = value;
++    emit valueChanged();
++}
++
++void InternetPsmChrc::emitPropertiesChanged()
++{
++    QDBusMessage message = QDBusMessage::createSignal(getPath().path(), DBUS_PROPERTIES_IFACE, "PropertiesChanged");
++
++    QVariantMap changedProperties;
++    changedProperties[QStringLiteral("Value")] = QVariant(m_value);
++
++    QList<QVariant> arguments;
++    arguments << QVariant(GATT_CHRC_IFACE) << QVariant(changedProperties) << QVariant(QStringList());
++    message.setArguments(arguments);
++
++    if (!QDBusConnection::systemBus().send(message))
++        qDebug() << "Failed to send DBus property notification signal";
++}
++
++InternetService::InternetService(int index, QDBusConnection bus, QObject *parent) : Service(bus, index, INTERNET_UUID, parent)
++{
++    addCharacteristic(new InternetPsmChrc(bus, 0, this));
++}
+diff --git a/src/internetservice.h b/src/internetservice.h
+new file mode 100644
+index 0000000..a741bcf
+--- /dev/null
++++ b/src/internetservice.h
+@@ -0,0 +1,71 @@
++/*
++ * Copyright (C) 2017 - Florent Revest <revestflo@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef INTERNETSERVICE_H
++#define INTERNETSERVICE_H
++
++#include <QObject>
++#include <QDBusVariant>
++
++#include "service.h"
++#include "characteristic.h"
++
++/* The L2CAP channel on which phone-linkd waits for the phone's internet
++ * connection: two bytes, little endian, 0 when there is none */
++class InternetPsmChrc : public Characteristic
++{
++    Q_OBJECT
++    Q_PROPERTY(QByteArray Value READ getValue NOTIFY valueChanged)
++public:
++    InternetPsmChrc(QDBusConnection bus, int index, Service *service);
++
++public slots:
++    QByteArray ReadValue(QVariantMap)
++    {
++        return m_value;
++    }
++
++    void StartNotify() {}
++    void StopNotify() {}
++
++private slots:
++    void emitPropertiesChanged();
++    void onPropertiesChanged(QString interface, QVariantMap changed, QStringList invalidated);
++    void update();
++    void clear();
++
++signals:
++    void valueChanged();
++
++private:
++    QByteArray m_value;
++
++    QByteArray getValue()
++    {
++        return m_value;
++    }
++    void setPsm(quint16 psm);
++};
++
++class InternetService : public Service
++{
++    Q_OBJECT
++public:
++    explicit InternetService(int index, QDBusConnection bus, QObject *parent = 0);
++};
++
++#endif // INTERNETSERVICE_H
+-- 
+2.56.1
+

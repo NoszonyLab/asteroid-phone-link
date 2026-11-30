@@ -1,30 +1,65 @@
-# phone-link
+# asteroid-phone-link
 
-Internet for an AsteroidOS watch through the phone, over Bluetooth LE and
-without tethering: the phone opens the connections itself. The phone's side is
-`InternetService` of AsteroidOSSync; this is the watch's.
+Internet for an [AsteroidOS](https://asteroidos.org) watch through the phone, over Bluetooth, when there is no
+Wi-Fi.
 
-`phone-linkd` has a network interface, `phone0`, for the user's programs
-(uid 1000). Its routes come after all others, so Wi-Fi wins whenever it has a
-default route, and they exist while the phone is connected. Nothing is sent
-while no program wants anything. TCP, UDP and DNS over IPv4; no ping.
+- no tethering and no hotspot: the phone opens the connections itself
+- the watch's apps need no change, they just have a network
+- Wi-Fi wins whenever it is there
+- idle until something is needed, then back to idle
 
-    phone-linkctl                      status
-    phone-linkctl mode auto            off | request (only while a program holds it, see Acquire) | auto
-    phone-linkctl speed down 256       kilobytes from the phone; up: to it
-    phone-linkctl ping 10 200          count, milliseconds between
+The phone's side is the *Share the internet connection* setting of the
+[AsteroidOSSync fork](https://github.com/NoszonyLab/AsteroidOSSync/tree/feature/internet).
 
-D-Bus, system bus: `org.asteroidos.PhoneLink` at `/org/asteroidos/PhoneLink`,
-interface `org.asteroidos.PhoneLink1` with `State`, `Online`, `Metered`, `Psm`,
-`Acquire()` and `Release()`. `asteroid-btsyncd` passes `Psm` on to the phone.
+## Requirements
 
-The protocol is in [docs/protocol.md](docs/protocol.md).
+- AsteroidOS on a watch with a Linux kernel with TUN and LE L2CAP channels.
+- The fork of AsteroidOSSync on the phone, paired with the watch, with *Share the internet connection* on.
 
-## Tests
+## Install
 
-    make -C watch check                # protocol and packets, with sanitizers
-    make -C watch fuzz                 # libFuzzer targets
-    tests/run.py DAEMON CTL SYNC       # network namespaces, AsteroidOSSync's proxy as the phone
-    tests/vm/run.sh SYNC KERNEL DIR    # the L2CAP side, in a virtual machine with virtual controllers
+Build the package as described below and install it on the watch:
 
-`DAEMON` is `watch/phone-linkd-test`, `SYNC` a checkout of AsteroidOSSync.
+```sh
+opkg install phone-link_*.ipk asteroid-btsyncd_*.ipk
+systemctl restart phone-link
+```
+
+## Use
+
+```sh
+phone-linkctl                # status
+phone-linkctl mode request   # only while a program asks for it; also: auto (default), off
+phone-linkctl speed down 256 # kilobytes from the phone, or up
+phone-linkctl ping 10 200    # count, milliseconds between
+```
+
+Programs that want the network for a while can also ask for it on D-Bus: `org.asteroidos.PhoneLink` on the
+system bus, with `Acquire()` and `Release()`.
+
+## How it works
+
+`phone-linkd` has a network interface for the user's programs. A TCP, UDP or DNS request through it opens a
+channel over the existing Bluetooth bond to the phone, which connects to the destination itself. Nothing is
+sent while no program wants anything. The protocol is in [`docs/protocol.md`](docs/protocol.md).
+
+## Build
+
+Add `layer/` to `bblayers.conf` of an AsteroidOS build and run:
+
+```sh
+bitbake phone-link asteroid-btsyncd
+```
+
+The recipe builds the last commit on `main`. The packages are in `tmp/deploy/ipk/`.
+
+```sh
+make -C watch check                # tests of the protocol, with sanitizers
+tests/run.py DAEMON CTL SYNC       # in network namespaces, with AsteroidOSSync's proxy as the phone
+```
+
+`DAEMON` is `watch/phone-linkd-test`, `CTL` `watch/phone-linkctl`, `SYNC` a checkout of AsteroidOSSync.
+
+## License
+
+GPL-2.0-or-later, see [`LICENSE.md`](LICENSE.md).
