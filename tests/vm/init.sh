@@ -51,7 +51,17 @@ phone-linkctl speed down 16000 > /tmp/cut.log 2>&1 &
 sleep .1; l2peer disconnect; sleep 2
 step "cut" sh -c 'phone-linkctl status | grep -q "State: disconnected" && grep -q broken /tmp/cut.log'
 step "again" l2peer open3
-cat /tmp/daemon.log
+# as with the patch in kernel/
+mount -t debugfs d /sys/kernel/debug && echo 32 > /sys/kernel/debug/bluetooth/l2cap_le_max_credits
+l2peer bridge /tmp/l2 &
+sleep 1
+java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 > /tmp/phone.log 2>&1 &
+sleep 4
+D=$(pidof phone-linkd)
+phone-linkctl speed down 4000 > /tmp/stall.log 2>&1 & S=$!
+sleep .05; kill -STOP $D; sleep 3; kill -CONT $D
+step "32 credits: $(cat /sys/kernel/debug/bluetooth/l2cap_le_max_credits)" sh -c "wait $S 2>/dev/null; sleep 5; grep -q 4000000 /tmp/stall.log && ! grep lost /tmp/daemon.log"
+cat /tmp/daemon.log | grep -v speed:
 fi
 
 # Both transports
@@ -68,7 +78,7 @@ start() {
     sleep 1
     l2peer bridge /tmp/l2 >/dev/null &
     sleep 1
-    java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast > /tmp/phone.log 2>&1 &
+    java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast --channel ${CHANNEL:-0} > /tmp/phone.log 2>&1 &
     sleep 4
 }
 finish() { kill $(pidof phone-linkd) $(pidof java) $(pidof l2peer) 2>/dev/null; sleep 2; }
@@ -78,7 +88,14 @@ l2peer listen 20 > /tmp/heard.log & H=$!
 start
 step "a phone that has lost the key: LE goes on" sh -c '! phone-linkctl speed down 10 classic && phone-linkctl speed down 100 le'
 wait $H; R=$?
+step "remembered" sh -c 'phone-linkctl status | grep -x "Fast: not possible"'
 step "and nobody pairs" sh -c "cat /tmp/heard.log; exit $R"
+kill $(pidof java) $(pidof l2peer); sleep 2
+l2peer bridge /tmp/l2 >/dev/null &
+sleep 1
+java -cp /classes FakePhone --socket /tmp/l2 --dns 127.0.0.1 --limit 100000000 --fast /tmp/fast > /tmp/phone.log 2>&1 &
+sleep 4
+step "in the next session as well" sh -c 'phone-linkctl status | grep -x "Sessions: 2" && phone-linkctl status | grep -x "Fast: not possible"'
 cat /tmp/daemon2.log /tmp/rfcomm.log
 finish
 step "paired again" l2peer unpair ctkd
@@ -96,6 +113,28 @@ step "back to LE when quiet" sh -c 'phone-linkctl speed down 500 classic; phone-
 step "by itself" sh -c 'phone-linkctl speed down 8000 & sleep 4; phone-linkctl status | grep -E "^(Fast|FastBytes)"; wait'
 phone-linkctl status; cat /tmp/daemon2.log /tmp/phone.log
 finish
+# The phone tells its channel, and is busy in one way or another
+l2peer store8
+l2peer rfcomm-only /tmp/fast > /tmp/rfcomm.log 2>&1 &
+CHANNEL=7
+start
+step "no question to SDP" sh -c 'phone-linkctl speed down 500 classic'
+sleep 6
+l2peer answer0
+(sleep 9; l2peer answer1) &
+step "pages not answered for 9 s" sh -c 'phone-linkctl speed down 500 classic'
+cat /tmp/daemon2.log | grep -v speed:
+sleep 6
+l2peer answer0
+step "LE as ever while it is called" sh -c 'phone-linkctl speed down 500 classic & sleep 1; phone-linkctl status | grep -x "Fast: connecting" && phone-linkctl ping 20 50; R=$?; wait; exit $R'
+l2peer answer1
+finish
+l2peer rfcomm /tmp/fast > /tmp/rfcomm.log 2>&1 &
+CHANNEL=9
+start
+step "wrong channel: asked after all" sh -c 'phone-linkctl speed down 500 classic'
+finish
+CHANNEL=
 for key in "" 4; do
     l2peer store$key
     start

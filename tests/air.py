@@ -15,6 +15,8 @@ class Air:
         self.delay = 0.0
         self.lose = 0  # records towards the watch to drop, as a packet is a record
         self.down = False
+        self.refuse = 0  # so many attempts find the other side busy
+        self.frozen = False  # connected, and nothing moves
         self.pairs = []
         self.s = socket.socket(socket.AF_UNIX)
         if os.path.exists(path):
@@ -28,7 +30,8 @@ class Air:
             c, _ = self.s.accept()
             u = socket.socket(socket.AF_UNIX)
             try:
-                if self.down:
+                if self.down or self.refuse:
+                    self.refuse = max(0, self.refuse - 1)
                     raise OSError
                 u.connect(self.to)
             except OSError:
@@ -69,6 +72,8 @@ class Air:
                 at, d = q.get()
                 if not d:
                     break
+                while self.frozen:
+                    time.sleep(0.02)
                 time.sleep(max(0, at - time.monotonic()))
                 b.sendall(d)
         except OSError:

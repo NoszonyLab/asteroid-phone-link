@@ -133,6 +133,7 @@ class World:
         self.stop()
         self.fast, self.opts = fast is not None, list(opts)
         self.fast_air.rate, self.fast_air.delay, self.fast_air.down = fast or 0, 0.02, False
+        self.fast_air.refuse, self.fast_air.frozen, self.fast_air.to = 0, False, self.fast_sock
         shutil.rmtree(self.state, ignore_errors=True)
         open(self.wake, "w").close()
         self.air.rate, self.air.delay, self.air.lose, self.air.down = 0, 0, 0, False
@@ -585,6 +586,20 @@ def test_fast(w):
     assert r.stdout == "700000 good" and bytes_of(w)[1] > fast + 400_000, r
 
 
+def test_fast_awake(w):
+    """Kept awake for as long as it is on, and not after it."""
+    w.fresh(fast=400_000, opts=["-f", "bytes=20000", "-f", "quiet=6000"])
+    w.air.rate = 60_000
+    w.get(400_000, WEB)
+    time.sleep(2)
+    for grows in (True, False):
+        size = os.path.getsize(w.wake)
+        time.sleep(3)
+        assert (os.path.getsize(w.wake) > size) == grows and (w.status("Fast") == "on") == grows, w.status()
+        until(lambda: w.status("Fast") == "idle")
+        time.sleep(5)
+
+
 def test_fast_queue(w):
     """A transfer that takes long is a reason as well, a trickle is not."""
     w.fresh(fast=400_000, opts=["-f", "bytes=100000000", "-f", "queue=1500"])
@@ -614,26 +629,131 @@ def test_fast_breaks(w):
 
 def test_fast_not_there(w):
     """No way through: the transfer goes on over LE, and nobody tries again at once."""
-    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "timeout=1500"])
+    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "attempts=2"])
     w.fast_air.down = True
     w.air.rate = 100_000
+    w.get(600_000, WEB)
+    until(lambda: w.status("Fast") == "resting", 10)
+    assert w.status("Sessions") == "1", w.status()
+    tries = sum("not accepted" in l for l in w.daemon.lines)
     w.get(300_000, WEB)
-    assert w.status("Fast") == "resting" and w.status("Sessions") == "1", w.status()
-    tries = sum("fast path" in l for l in w.daemon.lines)
-    w.get(300_000, WEB)
-    assert sum("fast path" in l for l in w.daemon.lines) == tries == 1, w.daemon.lines
+    assert sum("not accepted" in l for l in w.daemon.lines) == tries == 2, w.daemon.lines
     # somebody who takes the connection and says nothing
-    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "timeout=1500"])
+    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "attempts=1"])
     w.fast_air.to = TMP + "/dead"
     dead = socket.socket(socket.AF_UNIX)
     dead.bind(TMP + "/dead")
     dead.listen(4)
-    w.air.rate = 100_000
-    w.get(400_000, WEB)
+    w.air.rate = 60_000
+    w.get(600_000, WEB)
     assert w.daemon.has("fast path: no greeting") and w.status("Sessions") == "1", w.daemon.lines
-    w.fast_air.to = w.fast_sock
-    os.unlink(TMP + "/dead")
+    # somebody else's service
+    w.fresh(fast=200_000, opts=["-f", "bytes=20000", "-f", "attempts=1"])
+    w.fast_air.to = TMP + "/other"
+    other = socket.socket(socket.AF_UNIX)
+    other.bind(TMP + "/other")
+    other.listen(4)
+
+    def serve():
+        c = other.accept()[0]
+        c.send(b"HTTP/1.0 400 Bad Request\r\n\r\n" * 100)
+        c.recv(1000), time.sleep(5)
+
+    threading.Thread(target=serve, daemon=True).start()
+    w.air.rate = 60_000
+    w.get(600_000, WEB)
+    assert w.daemon.has("fast path: not the phone's service") and w.status("Sessions") == "1", w.daemon.lines
     w.get(1000)
+
+
+def test_fast_busy_phone(w):
+    """The phone is busy for the first attempts; the transfer goes on at its pace and then gets the fast path."""
+    w.fresh(fast=400_000, opts=["-f", "bytes=40000"])
+    w.air.rate, w.air.delay = 50_000, 0.03
+    w.fast_air.refuse = 3
+    t = timed(w, 1_500_000 // 2)
+    le, fast = bytes_of(w)
+    failed = sum("not accepted" in l for l in w.daemon.lines)
+    print(f"   750 kB in {t:.1f} s, LE {le}, fast {fast}, {failed} attempts failed")
+    assert failed == 3 and not w.daemon.has("send failed") and fast > 100_000 and t < 15, w.daemon.lines
+
+
+def test_fast_never_there(w):
+    """All attempts fail: not slower than without any."""
+    w.fresh(fast=400_000, opts=["-f", "bytes=40000"])
+    w.air.rate, w.air.delay = 50_000, 0.03
+    w.ctl("fast off")
+    alone = timed(w, 500_000)
+    w.ctl("fast auto")
+    w.fast_air.down = True
+    t = timed(w, 500_000)
+    print(f"   500 kB in {alone:.1f} s, with attempts {t:.1f} s")
+    assert t < alone * 1.1 + 0.5 and bytes_of(w)[1] < 1000
+
+
+def test_fast_download_first(w):
+    """Opened for a download, with nothing that the watch has to send. And again after it was closed."""
+    for k in range(2):
+        if not k:
+            w.fresh(fast=300_000, opts=["-f", "quiet=1500"])
+            w.air.rate, w.air.delay = 50_000, 0.03
+        r = w.ctl("speed down 600 classic")
+        print("   " + r.splitlines()[0])
+        assert float(re.search(r"([\d.]+) kB/s", r).group(1)) > 120, r
+        until(lambda: w.status("Fast") == "idle", 10)
+
+
+def stalls(w, rate, frozen, up, *reasons):
+    w.fresh(fast=400_000, opts=["-f", "bytes=40000"])
+    w.air.rate, w.air.delay = 50_000, 0.03
+    open(TMP + "/up", "wb").write(BLOB[:700_000])
+    done = []
+
+    def transfer():
+        if up:
+            done.append(w.curl(f"http://{WEB}/", "--data-binary", f"@{TMP}/up", "-H", "'Expect:'").stdout == "700000 good")
+        else:
+            w.get(700_000, WEB)
+            done.append(True)
+
+    t0 = time.monotonic()
+    t = threading.Thread(target=transfer)
+    t.start()
+    until(lambda: w.status("Fast") == "on", 15)
+    time.sleep(0.3)
+    w.fast_air.frozen, w.fast_air.rate = frozen, rate
+    if frozen:
+        until(lambda: w.status("Fast") != "on", 9)
+        w.fast_air.frozen = False
+    t.join()
+    took = time.monotonic() - t0
+    print(f"   {'up' if up else 'down'}, {reasons[0]}: 700 kB in {took:.1f} s, LE and fast {bytes_of(w)}")
+    assert done == [True] and w.status("Sessions") == "1"
+    assert any(w.daemon.has("fast path: " + x) or w.phone.has(x) for x in reasons), w.daemon.lines[-10:]
+    return took
+
+
+def test_fast_stalls(w):
+    """A fast path that has stopped, or crawls, is given up within seconds, with every byte."""
+    assert stalls(w, 400_000, True, True, "stalled") < 32
+    assert stalls(w, 400_000, True, False, "nothing confirmed") < 32
+    assert stalls(w, 8_000, False, True, "slower than LE", "stalled") < 60
+    # whichever side notices first: the confirmations wait behind the data, so the watch can
+    assert stalls(w, 8_000, False, False, "bytes in 5 s", "nothing confirmed", "stalled") < 60
+
+
+def test_fast_lines(w):
+    """The speed test says every second what is going on."""
+    w.fresh(fast=100_000)
+    w.air.rate = 50_000
+    w.ctl("speed down 300 le")
+    w.ctl("speed down 400 classic")
+    lines = [l for l in w.daemon.lines if l.startswith("speed: ")]
+    assert sum("begin" in l for l in lines) == 2 and sum("end" in l for l in lines) == 2 and len(lines) >= 10, lines
+    assert any("unconfirmed" in l for l in lines) and any("LE " in l and "window" in l for l in lines), lines
+    assert any("stats: test: out LE" in l for l in w.phone.lines)
+    print("   " + [l for l in lines if "unconfirmed" in l][1])
+    print("   " + [l for l in w.phone.lines if "stats: test" in l][1])
 
 
 def test_fast_forbidden(w):
@@ -751,7 +871,7 @@ for b in ("198.18.55.1","127.0.0.1"):
 
 
 def soak(w, seconds):
-    w.fresh(fast=400_000, opts=["-f", "bytes=30000", "-f", "quiet=1000", "-f", "timeout=1500", "-f", "rest=200", "-f", "restmax=500"])
+    w.fresh(fast=400_000, opts=["-f", "bytes=30000", "-f", "quiet=1000", "-f", "timeout=1500", "-f", "rest=200", "-f", "restmax=500", "-f", "stall=2000"])
     w.phone.stop()
     w.connect("--reconnect")
     w.air.rate, w.air.delay = 300_000, 0.01
@@ -791,7 +911,15 @@ def soak(w, seconds):
             w.fast_air.cut()
         if x < .15:
             w.fast_air.down = not w.fast_air.down
-        elif x < .25:
+        elif x < .2:
+            w.fast_air.refuse = rnd.randint(1, 4)
+        elif x < .28:
+            w.fast_air.frozen = True
+            time.sleep(rnd.uniform(0, 8))
+            w.fast_air.frozen = False
+        elif x < .34:
+            w.fast_air.rate = rnd.choice([6_000, 400_000, 400_000])
+        elif x < .4:
             w.phone.say(rnd.choice(["saving on", "saving off", "fast off", "fast on"]))
         elif x < .5:
             w.air.cut()

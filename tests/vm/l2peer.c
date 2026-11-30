@@ -270,7 +270,7 @@ static void sdp_server(int l, int channel)
 }
 
 /* An RFCOMM service without any security of its own, to a unix socket */
-static int rfcomm(const char *path)
+static int rfcomm(const char *path, int sdp)
 {
     struct sockaddr_rc a = { .family = AF_BLUETOOTH, .channel = 7 };
     struct sockaddr_l2 s = { .family = AF_BLUETOOTH, .psm = 1 };
@@ -283,8 +283,10 @@ static int rfcomm(const char *path)
         perror("rfcomm");
         return 1;
     }
-    if (!fork())
+    if (sdp && !fork())
         sdp_server(d, 7);
+    if (!sdp)
+        close(d);
     for (;;) {
         struct sockaddr_un u = { .sun_family = AF_UNIX };
         int c = accept(l, NULL, NULL), f = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -431,7 +433,14 @@ int main(int argc, char **argv)
             if (link_keys)
                 return 1;
         } else if (!strcmp(argv[i], "rfcomm")) {
-            return rfcomm(argv[++i]);
+            return rfcomm(argv[++i], 1);
+        } else if (!strcmp(argv[i], "rfcomm-only")) {
+            return rfcomm(argv[++i], 0);
+        } else if (!strncmp(argv[i], "answer", 6)) {
+            /* pages, or not: what a phone does not that calls somebody else */
+            uint8_t on = argv[i][6] - '0';
+
+            cmd(0x0007, 1, &on, 1);
         } else if (!strcmp(argv[i], "pair")) {
             if (pair(1)) /* display and buttons: both compare */
                 return 1;

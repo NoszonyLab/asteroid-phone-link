@@ -30,6 +30,7 @@ import org.asteroidos.sync.internet.Uplink;
 public class FakePhone {
     static volatile InternetProxy current;
     static volatile boolean online = true, saving, fastOff;
+    static int channel;
 
     static synchronized void say(String s) {
         System.out.println(s);
@@ -81,6 +82,7 @@ public class FakePhone {
                 }
             }
 
+            @Override public int channel() { return channel; }
             @Override public synchronized void close() {
                 try {
                     if (server != null) server.close();
@@ -124,6 +126,7 @@ public class FakePhone {
         String dns = args.get(args.indexOf("--dns") + 1);
         long limit = args.contains("--limit") ? Long.parseLong(args.get(args.indexOf("--limit") + 1)) : -1;
         boolean again = args.contains("--reconnect"), lan = args.contains("--lan");
+        channel = args.contains("--channel") ? Integer.parseInt(args.get(args.indexOf("--channel") + 1)) : 0;
         Uplink uplink = uplink(dns, limit);
         FastPath fast = args.contains("--fast") ? fastPath(args.get(args.indexOf("--fast") + 1)) : null;
         AddressPolicy policy = new AddressPolicy(new AddressPolicy.Settings() {
@@ -146,6 +149,7 @@ public class FakePhone {
                     @Override public void onOnline() { say("online"); }
                     @Override public void onActive(boolean active) { say(active ? "active" : "quiet"); }
                     @Override public void onFast(boolean fast) { say(fast ? "fast" : "slow"); }
+                    @Override public void onStats(String text) { say("stats: " + text); }
                     @Override public void onEnded(Throwable cause) {
                         say("ended: " + cause);
                         done.countDown();
