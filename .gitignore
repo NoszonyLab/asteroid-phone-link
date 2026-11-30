@@ -1,0 +1,10 @@
+/watch/phone-linkd
+/watch/phone-linkd-test
+/watch/phone-linkctl
+/watch/test-mux
+/watch/test-session
+/watch/test-packet
+/watch/fuzz-session
+/watch/fuzz-mux
+/watch/fuzz-packet
+__pycache__/

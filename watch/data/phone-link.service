@@ -1,0 +1,27 @@
+[Unit]
+Description=Internet over Bluetooth through the phone
+After=dbus.service connman.service
+Wants=dbus.service
+
+[Service]
+Type=notify
+ExecStart=/usr/libexec/phone-linkd
+Restart=on-failure
+RestartSec=5
+StateDirectory=phone-link
+StateDirectoryMode=0700
+# the interface and its routes, the listening socket's buffer, timed wake locks
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BLOCK_SUSPEND
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_BLUETOOTH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=24M
+TasksMax=4
+LimitNOFILE=256
+
+[Install]
+WantedBy=multi-user.target
