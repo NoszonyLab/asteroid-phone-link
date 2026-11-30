@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # run.sh ASTEROIDOSSYNC KERNEL.deb WORKDIR, in an image with the build tools, a
 # JDK, btvirt of BlueZ with btvirt.patch, dbus, kmod, cpio and busybox; leaves WORKDIR/{vmlinuz,initrd}
 # for qemu-system-x86_64 -enable-kvm -m 2G -nographic -append console=ttyS0

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Packets of the interface to streams of the phone.
  *
  * The kernel's own TCP ends the connections: packets to the outside are sent

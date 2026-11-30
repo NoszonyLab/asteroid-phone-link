@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Numbered records over one byte pipe or, for a while, over a second and faster
  * one. Every record is delivered once and in order, whichever way it came. */
 #ifndef SESSION_H

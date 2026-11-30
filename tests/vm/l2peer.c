@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The phone's adapter (hci1) against the daemon on the watch's (hci0), both
  * virtual: pairing over mgmt, L2CAP channels of any security level, and an
  * RFCOMM service with its record. */

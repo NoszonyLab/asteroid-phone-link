@@ -3,8 +3,8 @@ DESCRIPTION = "Network interface whose connections AsteroidOSSync opens on the \
 phone, over an LE L2CAP channel: after Wi-Fi, for the user's programs, only \
 while something is transferred."
 HOMEPAGE = "https://github.com/NoszonyLab/asteroid-phone-link"
-LICENSE = "GPL-2.0-or-later"
-LIC_FILES_CHKSUM = "file://COPYING;md5=b234ee4d69f5fce4486a80fdaf4a4263"
+LICENSE = "GPL-3.0-or-later"
+LIC_FILES_CHKSUM = "file://COPYING;md5=1ebbd3e34237af26da5dc08a4e440464"
 
 SRC_URI = "${PHONE_LINK_SRC_URI}"
 SRCREV = "${AUTOREV}"

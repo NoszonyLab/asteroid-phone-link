@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A radio link: a relay between two unix sockets with rate, delay, cuts and losses."""
 import os
 import queue

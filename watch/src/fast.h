@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* When the faster path is worth its radio, and how it is opened */
 #ifndef FAST_H
 #define FAST_H

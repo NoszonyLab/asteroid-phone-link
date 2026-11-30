@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Streams, datagrams and DNS queries in one ordered byte pipe; see docs/protocol.md */
 #ifndef MUX_H
 #define MUX_H

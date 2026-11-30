@@ -92,4 +92,4 @@ tests/vm/run.sh SYNC KERNEL DIR    # for a virtual machine with virtual Bluetoot
 
 ## License
 
-GPL-2.0-or-later, see [`LICENSE.md`](LICENSE.md).
+GPL-3.0-or-later, see [`LICENSE.md`](LICENSE.md).

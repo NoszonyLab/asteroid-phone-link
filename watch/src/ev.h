@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* One thread: descriptors, timers that run only while something is in flight */
 #ifndef EV_H
 #define EV_H

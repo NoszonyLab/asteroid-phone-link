@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Streams against a phone that answers at random speed, with local ends that
  * take and give at random speed; and everything that has to end a session. */
 #include "test.h"

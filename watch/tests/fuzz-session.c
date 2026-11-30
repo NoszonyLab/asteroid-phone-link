@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Any bytes in any pieces on both paths, with the fast one in any state */
 #include <stdlib.h>
 

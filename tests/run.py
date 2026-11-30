@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The daemon with its interface in a network namespace, AsteroidOSSync's proxy as
 the phone in a second one, servers in a third. Needs root, /dev/net/tun and a JDK
 in the path.

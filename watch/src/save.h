@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Settings that are kept over a restart: one word in a file each */
 #ifndef SAVE_H
 #define SAVE_H

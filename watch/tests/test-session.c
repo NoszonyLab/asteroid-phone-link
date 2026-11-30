@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Records in pieces, lost, repeated, reordered and damaged; and over a fast path
  * that comes, breaks at any byte and is given up at any moment */
 #include "test.h"

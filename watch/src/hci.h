@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* What the radio link to the phone looks like, and what can be asked of it */
 #ifndef HCI_H
 #define HCI_H

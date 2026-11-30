@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # First process of the virtual machine: two virtual controllers, the daemon as
 # it is installed, the phone's side of the radio in l2peer.
 export PATH=/jre/bin:/usr/sbin:/usr/bin:/sbin:/bin

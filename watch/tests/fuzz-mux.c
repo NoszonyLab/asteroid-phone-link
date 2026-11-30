@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Frames of a phone that has the key and means harm */
 #include <stdlib.h>
 #include <string.h>

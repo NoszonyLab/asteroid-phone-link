@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Throughput and latency, against the phone's test streams; and the watch's
  * end of the tests that the phone starts. */
 #include <glob.h>

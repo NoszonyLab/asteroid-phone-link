@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* One question of the service discovery protocol: the RFCOMM channel of a service */
 #ifndef SDP_H
 #define SDP_H
